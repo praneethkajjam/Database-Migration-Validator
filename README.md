@@ -1,0 +1,88 @@
+# Generic Database Migration Validator
+
+A pluggable Python + SQLAlchemy 2.x database migration and validation framework with an interactive Streamlit + Plotly dashboard.
+
+## Supported Databases
+
+- **MySQL / MariaDB** (`pymysql`)
+- **PostgreSQL** (`psycopg2-binary`)
+- **Microsoft SQL Server** (`pymssql` or `pyodbc`)
+- **Oracle** (`oracledb`)
+- **SQLite** (built-in)
+
+Adding a new database requires implementing one subclass of `DatabaseAdapter` in `adapters/` and registering it in `adapters/__init__.py`.
+
+## Project Structure
+
+```text
+db_migrator/
+├── docker-compose.yml        # MySQL 8, PostgreSQL 16, SQL Server 2022 containers
+├── .env.example              # Credentials & connection template
+├── requirements.txt          # Python dependencies
+├── README.md
+├── adapters/
+│   ├── __init__.py           # Adapter registry & factory
+│   ├── base.py               # Abstract DatabaseAdapter + shared SQLAlchemyBaseAdapter
+│   ├── mysql_adapter.py
+│   ├── postgres_adapter.py
+│   ├── mssql_adapter.py
+│   ├── oracle_adapter.py
+│   └── sqlite_adapter.py
+├── type_mapper.py            # Neutral intermediate type system
+├── migrate.py                # MigrationEngine (FK order, batch copy, retry, logging)
+├── validate.py               # MigrationValidator (counts, schema, aggregates, 100-row sample)
+├── seed_data.py              # Sample 9-table source DB generator with edge cases
+├── app.py                    # Streamlit dashboard
+└── tests/
+    └── test_migration.py     # Pytest suite (unit + SQLite E2E + MySQL/Postgres/MSSQL pairs)
+```
+
+## Setup & Quickstart
+
+### 1. Create a virtual environment and install dependencies
+
+```bash
+cd db_migrator
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS:
+# source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. Configure environment variables
+
+Copy `.env.example` to `.env` and fill in your source/target database credentials (never hardcode credentials in code):
+
+```bash
+cp .env.example .env
+```
+
+### 3. Start local test databases (optional, requires Docker)
+
+```bash
+docker compose up -d
+```
+
+### 4. Seed sample source data
+
+```bash
+python seed_data.py
+```
+
+This creates 9 tables including foreign keys, empty tables, `NULL` values, special characters/Unicode, large text/BLOBs, reserved-word identifiers (`order`, `select`, `group`, `user`), and an intentionally problematic table (`problematic_records`).
+
+### 5. Launch the Streamlit dashboard
+
+```bash
+streamlit run app.py
+```
+
+### 6. Run tests
+
+```bash
+pytest -v
+```
+
+> Note: Live cross-database pair tests (`MySQL -> Postgres`, `Postgres -> SQL Server`, `SQLite -> MySQL`) automatically run when the corresponding Docker containers are reachable and skip cleanly otherwise.
