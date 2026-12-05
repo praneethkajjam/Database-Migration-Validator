@@ -1,0 +1,682 @@
+(() => {
+  "use strict";
+
+  const state = {
+    defaultPorts: {
+      mysql: 3306,
+      postgres: 5432,
+      mssql: 1433,
+      oracle: 1521,
+    },
+    availableTables: [],
+    latestPayload: null,
+    donutChart: null,
+    barChart: null,
+    pollTimer: null,
+    busy: false,
+  };
+
+  const els = {
+    sourceDbType: document.getElementById("source-db-type"),
+    sourceSqliteFields: document.getElementById("source-sqlite-fields"),
+    sourceNetworkFields: document.getElementById("source-network-fields"),
+    sourceSqlitePath: document.getElementById("source-sqlite-path"),
+    sourceHost: document.getElementById("source-host"),
+    sourcePort: document.getElementById("source-port"),
+    sourceUser: document.getElementById("source-user"),
+    sourcePassword: document.getElementById("source-password"),
+    sourceDatabase: document.getElementById("source-database"),
+    sourceConnStatus: document.getElementById("source-conn-status"),
+
+    targetDbType: document.getElementById("target-db-type"),
+    targetSqliteFields: document.getElementById("target-sqlite-fields"),
+    targetNetworkFields: document.getElementById("target-network-fields"),
+    targetSqlitePath: document.getElementById("target-sqlite-path"),
+    targetHost: document.getElementById("target-host"),
+    targetPort: document.getElementById("target-port"),
+    targetUser: document.getElementById("target-user"),
+    targetPassword: document.getElementById("target-password"),
+    targetDatabase: document.getElementById("target-database"),
+    targetConnStatus: document.getElementById("target-conn-status"),
+
+    btnTestSource: document.getElementById("btn-test-source"),
+    btnTestTarget: document.getElementById("btn-test-target"),
+    btnTestBoth: document.getElementById("btn-test-both"),
+    btnSelectAll: document.getElementById("btn-select-all"),
+    btnClearTables: document.getElementById("btn-clear-tables"),
+    tablesChecklist: document.getElementById("tables-checklist"),
+    selectedTablesCount: document.getElementById("selected-tables-count"),
+    batchSize: document.getElementById("batch-size"),
+
+    btnRunMigration: document.getElementById("btn-run-migration"),
+    btnRunValidation: document.getElementById("btn-run-validation"),
+    btnRetryFailed: document.getElementById("btn-retry-failed"),
+
+    progressPanel: document.getElementById("progress-panel"),
+    progressTitle: document.getElementById("progress-title"),
+    progressTablePill: document.getElementById("progress-table-pill"),
+    progressCounter: document.getElementById("progress-counter"),
+    progressFill: document.getElementById("progress-fill"),
+    progressMessage: document.getElementById("progress-message"),
+
+    globalAlert: document.getElementById("global-alert"),
+    emptyState: document.getElementById("empty-state"),
+    dashboardContent: document.getElementById("dashboard-content"),
+    btnDownloadCsvTop: document.getElementById("btn-download-csv-top"),
+
+    metricTotal: document.getElementById("metric-total"),
+    metricCorrect: document.getElementById("metric-correct"),
+    metricPartial: document.getElementById("metric-partial"),
+    metricFailed: document.getElementById("metric-failed"),
+    metricSuccessPct: document.getElementById("metric-success-pct"),
+
+    statusFilters: document.getElementById("status-filters"),
+    tableSearch: document.getElementById("table-search"),
+    resultsTbody: document.getElementById("results-tbody"),
+    diagnosticsSection: document.getElementById("diagnostics-section"),
+    diagnosticsList: document.getElementById("diagnostics-list"),
+  };
+
+  function escapeHtml(value) {
+    if (value === null || value === undefined) return "";
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
+  function showGlobalAlert(msg) {
+    if (!msg) {
+      els.globalAlert.classList.add("hidden");
+      els.globalAlert.textContent = "";
+      return;
+    }
+    els.globalAlert.textContent = msg;
+    els.globalAlert.classList.remove("hidden");
+  }
+
+  function setBusy(isBusy) {
+    state.busy = isBusy;
+    const controls = [
+      els.btnRunMigration,
+      els.btnRunValidation,
+      els.btnRetryFailed,
+      els.btnTestSource,
+      els.btnTestTarget,
+      els.btnTestBoth,
+    ];
+    controls.forEach((btn) => {
+      if (btn) btn.disabled = isBusy;
+    });
+  }
+
+  function toggleDialectFields(prefix) {
+    const dbType = (prefix === "source" ? els.sourceDbType : els.targetDbType).value;
+    const sqliteBox = prefix === "source" ? els.sourceSqliteFields : els.targetSqliteFields;
+    const netBox = prefix === "source" ? els.sourceNetworkFields : els.targetNetworkFields;
+    const portInput = prefix === "source" ? els.sourcePort : els.targetPort;
+
+    if (dbType === "sqlite") {
+      sqliteBox.classList.remove("hidden");
+      netBox.classList.add("hidden");
+    } else {
+      sqliteBox.classList.add("hidden");
+      netBox.classList.remove("hidden");
+      const defaultPort = state.defaultPorts[dbType];
+      const currentPort = portInput.value.trim();
+      const knownDefaultPorts = Object.values(state.defaultPorts).map(String);
+      if (!currentPort || knownDefaultPorts.includes(currentPort)) {
+        portInput.value = defaultPort ? String(defaultPort) : "";
+      }
+    }
+  }
+
+  function readConnectionConfig(prefix) {
+    const isSource = prefix === "source";
+    const dbType = (isSource ? els.sourceDbType : els.targetDbType).value;
+    if (dbType === "sqlite") {
+      return {
+        role: prefix,
+        db_type: "sqlite",
+        database: (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value.trim(),
+      };
+    }
+    const portVal = (isSource ? els.sourcePort : els.targetPort).value.trim();
+    return {
+      role: prefix,
+      db_type: dbType,
+      host: (isSource ? els.sourceHost : els.targetHost).value.trim() || "localhost",
+      port: /^\d+$/.test(portVal) ? Number(portVal) : null,
+      user: (isSource ? els.sourceUser : els.targetUser).value,
+      password: (isSource ? els.sourcePassword : els.targetPassword).value,
+      database: (isSource ? els.sourceDatabase : els.targetDatabase).value.trim(),
+    };
+  }
+
+  function applyConnectionDefaults(prefix, cfg) {
+    if (!cfg) return;
+    const isSource = prefix === "source";
+    const dbSelect = isSource ? els.sourceDbType : els.targetDbType;
+    if (cfg.db_type) {
+      dbSelect.value = cfg.db_type;
+    }
+    if (cfg.db_type === "sqlite") {
+      (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value =
+        cfg.database || (isSource ? "./sample_source.db" : "./sample_target.db");
+    } else {
+      (isSource ? els.sourceHost : els.targetHost).value = cfg.host || "localhost";
+      (isSource ? els.sourcePort : els.targetPort).value =
+        cfg.port !== null && cfg.port !== undefined ? String(cfg.port) : "";
+      (isSource ? els.sourceUser : els.targetUser).value = cfg.user || "";
+      (isSource ? els.sourcePassword : els.targetPassword).value = cfg.password || "";
+      (isSource ? els.sourceDatabase : els.targetDatabase).value = cfg.database || "";
+    }
+    toggleDialectFields(prefix);
+  }
+
+  function renderTablesChecklist(tables) {
+    state.availableTables = Array.isArray(tables) ? tables : [];
+    els.tablesChecklist.innerHTML = "";
+    if (!state.availableTables.length) {
+      els.tablesChecklist.innerHTML =
+        '<p class="muted-small">Test source connection to load tables.</p>';
+      updateSelectedCount();
+      return;
+    }
+    state.availableTables.forEach((tbl) => {
+      const label = document.createElement("label");
+      label.className = "table-check-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = tbl;
+      cb.checked = true;
+      cb.addEventListener("change", updateSelectedCount);
+      const span = document.createElement("span");
+      span.textContent = tbl;
+      label.appendChild(cb);
+      label.appendChild(span);
+      els.tablesChecklist.appendChild(label);
+    });
+    updateSelectedCount();
+  }
+
+  function getSelectedTables() {
+    const checkboxes = els.tablesChecklist.querySelectorAll('input[type="checkbox"]');
+    if (!checkboxes.length) return null;
+    const selected = Array.from(checkboxes)
+      .filter((cb) => cb.checked)
+      .map((cb) => cb.value);
+    return selected.length ? selected : null;
+  }
+
+  function updateSelectedCount() {
+    const checkboxes = els.tablesChecklist.querySelectorAll('input[type="checkbox"]');
+    const checked = Array.from(checkboxes).filter((cb) => cb.checked).length;
+    els.selectedTablesCount.textContent = `${checked}/${checkboxes.length}`;
+  }
+
+  function showConnectionStatus(prefix, ok, message) {
+    const box = prefix === "source" ? els.sourceConnStatus : els.targetConnStatus;
+    box.textContent = `${prefix === "source" ? "Source" : "Target"}: ${message}`;
+    box.classList.remove("hidden", "ok", "err");
+    box.classList.add(ok ? "ok" : "err");
+  }
+
+  async function testSingleConnection(prefix) {
+    const cfg = readConnectionConfig(prefix);
+    const res = await fetch("/api/test-connection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cfg),
+    });
+    const data = await res.json();
+    showConnectionStatus(prefix, Boolean(data.ok), data.message || "Unknown response");
+    if (prefix === "source" && data.ok && Array.isArray(data.tables)) {
+      renderTablesChecklist(data.tables);
+    }
+    return data;
+  }
+
+  function updateProgressUI(job) {
+    els.progressPanel.classList.remove("hidden");
+    const done = job.tables_done ?? 0;
+    const total = job.total_tables ?? 0;
+    const pct = job.percent ?? 0;
+
+    els.progressTitle.textContent =
+      job.status === "completed"
+        ? "Migration & Validation Complete"
+        : job.status === "failed"
+        ? "Migration Failed"
+        : job.status === "validating"
+        ? "Validating Target Tables..."
+        : "Migrating Tables...";
+
+    els.progressTablePill.textContent = job.current_table ? job.current_table : "";
+    els.progressCounter.textContent = `${done} / ${total} (${pct}%)`;
+    els.progressFill.style.width = `${pct}%`;
+    els.progressFill.classList.remove("done", "error");
+    if (job.status === "completed") {
+      els.progressFill.classList.add("done");
+    } else if (job.status === "failed") {
+      els.progressFill.classList.add("error");
+    }
+    els.progressMessage.textContent = job.message || "";
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  async function pollJob(jobId) {
+    stopPolling();
+    const check = async () => {
+      try {
+        const res = await fetch(`/api/migrate/${encodeURIComponent(jobId)}`);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const job = await res.json();
+        updateProgressUI(job);
+        if (job.status === "completed" || job.status === "failed") {
+          stopPolling();
+          setBusy(false);
+          if (job.status === "failed" && job.error) {
+            showGlobalAlert(job.error);
+          }
+          await fetchLatestResults();
+        }
+      } catch (err) {
+        stopPolling();
+        setBusy(false);
+        showGlobalAlert(`Progress polling error: ${err.message}`);
+      }
+    };
+    await check();
+    if (state.busy) {
+      state.pollTimer = setInterval(check, 500);
+    }
+  }
+
+  async function startMigrationJob(retryOnly) {
+    showGlobalAlert("");
+    setBusy(true);
+    const payload = {
+      source: readConnectionConfig("source"),
+      target: readConnectionConfig("target"),
+      selected_tables: getSelectedTables(),
+      batch_size: Number(els.batchSize.value) || 1000,
+    };
+
+    try {
+      const endpoint = retryOnly ? "/api/retry-failed" : "/api/migrate";
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      updateProgressUI({
+        status: "running",
+        tables_done: 0,
+        total_tables: 0,
+        current_table: "",
+        percent: 0,
+        message: retryOnly ? "Retrying failed tables..." : "Starting migration...",
+      });
+      await pollJob(data.job_id);
+    } catch (err) {
+      setBusy(false);
+      showGlobalAlert(`Could not start migration: ${err.message}`);
+    }
+  }
+
+  async function runValidation() {
+    showGlobalAlert("");
+    setBusy(true);
+    els.progressPanel.classList.remove("hidden");
+    els.progressTitle.textContent = "Running Post-Migration Validation...";
+    els.progressTablePill.textContent = "";
+    els.progressCounter.textContent = "";
+    els.progressFill.style.width = "60%";
+    els.progressFill.classList.remove("done", "error");
+    els.progressMessage.textContent = "Comparing row counts, schemas, aggregates, and sample rows...";
+
+    try {
+      const res = await fetch("/api/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: readConnectionConfig("source"),
+          target: readConnectionConfig("target"),
+          selected_tables: getSelectedTables(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      els.progressTitle.textContent = "Validation Complete";
+      els.progressFill.style.width = "100%";
+      els.progressFill.classList.add("done");
+      els.progressMessage.textContent = "Validation results updated.";
+      renderDashboard(data);
+    } catch (err) {
+      els.progressFill.classList.add("error");
+      showGlobalAlert(`Validation error: ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function fetchLatestResults() {
+    try {
+      const res = await fetch("/api/results");
+      if (!res.ok) return;
+      const data = await res.json();
+      renderDashboard(data);
+    } catch (err) {
+      showGlobalAlert(`Failed loading results: ${err.message}`);
+    }
+  }
+
+  function renderDashboard(payload) {
+    state.latestPayload = payload;
+    if (!payload || !payload.has_results) {
+      els.emptyState.classList.remove("hidden");
+      els.dashboardContent.classList.add("hidden");
+      els.btnDownloadCsvTop.classList.add("hidden");
+      return;
+    }
+
+    els.emptyState.classList.add("hidden");
+    els.dashboardContent.classList.remove("hidden");
+    els.btnDownloadCsvTop.classList.remove("hidden");
+
+    const s = payload.summary;
+    els.metricTotal.textContent = s.total_tables;
+    els.metricCorrect.textContent = s.transferred_correctly;
+    els.metricPartial.textContent = s.partially_transferred;
+    els.metricFailed.textContent = s.failed;
+    els.metricSuccessPct.textContent = `${s.success_pct}%`;
+
+    renderCharts(payload);
+    renderResultsTable();
+    renderDiagnostics(payload.results || []);
+  }
+
+  function renderCharts(payload) {
+    const s = payload.summary;
+    const rows = payload.results || [];
+
+    if (typeof Chart === "undefined") {
+      return;
+    }
+
+    const donutCtx = document.getElementById("donut-chart").getContext("2d");
+    if (state.donutChart) state.donutChart.destroy();
+    state.donutChart = new Chart(donutCtx, {
+      type: "doughnut",
+      data: {
+        labels: ["Correct", "Partial", "Failed"],
+        datasets: [
+          {
+            data: [s.transferred_correctly, s.partially_transferred, s.failed],
+            backgroundColor: ["#28a745", "#ffc107", "#dc3545"],
+            borderWidth: 2,
+            borderColor: "#ffffff",
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: "58%",
+        plugins: {
+          legend: {
+            position: "bottom",
+          },
+        },
+      },
+    });
+
+    const barCtx = document.getElementById("bar-chart").getContext("2d");
+    if (state.barChart) state.barChart.destroy();
+    state.barChart = new Chart(barCtx, {
+      type: "bar",
+      data: {
+        labels: rows.map((r) => r.table_name),
+        datasets: [
+          {
+            label: "Source Rows",
+            data: rows.map((r) => r.source_rows),
+            backgroundColor: "rgba(37, 99, 235, 0.85)",
+            borderRadius: 4,
+          },
+          {
+            label: "Target Rows",
+            data: rows.map((r) => r.target_rows),
+            backgroundColor: "rgba(16, 185, 129, 0.85)",
+            borderRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            position: "bottom",
+          },
+        },
+        scales: {
+          x: {
+            title: { display: true, text: "Table" },
+          },
+          y: {
+            beginAtZero: true,
+            title: { display: true, text: "Row Count" },
+          },
+        },
+      },
+    });
+  }
+
+  function renderResultsTable() {
+    if (!state.latestPayload) return;
+    const rows = state.latestPayload.results || [];
+    const activeCategories = new Set(
+      Array.from(els.statusFilters.querySelectorAll('input[type="checkbox"]:checked')).map(
+        (cb) => cb.value
+      )
+    );
+    const query = els.tableSearch.value.trim().toLowerCase();
+
+    const filtered = rows.filter((r) => {
+      if (!activeCategories.has(r.status_category)) return false;
+      if (query && !r.table_name.toLowerCase().includes(query)) return false;
+      return true;
+    });
+
+    els.resultsTbody.innerHTML = "";
+    if (!filtered.length) {
+      els.resultsTbody.innerHTML =
+        '<tr><td colspan="8" class="muted-small" style="text-align:center;padding:18px;">No tables match the current filter.</td></tr>';
+      return;
+    }
+
+    filtered.forEach((r) => {
+      const tr = document.createElement("tr");
+      const durationText =
+        r.duration_seconds !== null && r.duration_seconds !== undefined
+          ? Number(r.duration_seconds).toFixed(4)
+          : "—";
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(r.table_name)}</strong></td>
+        <td><span class="status-pill ${escapeHtml(r.status_category)}">${escapeHtml(r.status)}</span></td>
+        <td class="num">${escapeHtml(r.source_rows)}</td>
+        <td class="num">${escapeHtml(r.target_rows)}</td>
+        <td class="num">${escapeHtml(r.source_col_count)}/${escapeHtml(r.target_col_count)}</td>
+        <td class="num">${escapeHtml(r.sample_mismatches)}/${escapeHtml(r.sample_checked)}</td>
+        <td class="num">${escapeHtml(durationText)}</td>
+        <td class="error-cell">${escapeHtml(r.error_notes || "")}</td>
+      `;
+      els.resultsTbody.appendChild(tr);
+    });
+  }
+
+  function renderDiagnostics(rows) {
+    const problems = rows.filter((r) => r.status_category !== "correct");
+    els.diagnosticsList.innerHTML = "";
+    if (!problems.length) {
+      els.diagnosticsSection.classList.add("hidden");
+      return;
+    }
+
+    els.diagnosticsSection.classList.remove("hidden");
+    problems.forEach((r) => {
+      const details = document.createElement("details");
+      details.className = "diag-item";
+      details.open = true;
+
+      const summary = document.createElement("summary");
+      summary.textContent = `${r.status} — ${r.table_name}`;
+      details.appendChild(summary);
+
+      const body = document.createElement("div");
+      body.className = "diag-body";
+
+      if (r.error_message) {
+        const errDiv = document.createElement("div");
+        errDiv.className = "diag-error";
+        errDiv.textContent = r.error_message;
+        body.appendChild(errDiv);
+      }
+
+      if (Array.isArray(r.column_diffs) && r.column_diffs.length) {
+        const table = document.createElement("table");
+        table.className = "diff-table";
+        table.innerHTML = `
+          <thead>
+            <tr>
+              <th>Column</th>
+              <th>In Source</th>
+              <th>In Target</th>
+              <th>Source Type</th>
+              <th>Target Type</th>
+              <th>Nulls (Src / Tgt)</th>
+              <th>Agg Match</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${r.column_diffs
+              .map(
+                (d) => `
+              <tr>
+                <td>${escapeHtml(d.column_name)}</td>
+                <td>${d.in_source ? "Yes" : "No"}</td>
+                <td>${d.in_target ? "Yes" : "No"}</td>
+                <td>${escapeHtml(d.source_type)}</td>
+                <td>${escapeHtml(d.target_type)}</td>
+                <td>${d.null_count_source ?? "—"} / ${d.null_count_target ?? "—"}</td>
+                <td>${d.aggregate_match ? "OK" : "Mismatch"}</td>
+                <td>${escapeHtml(d.details)}</td>
+              </tr>
+            `
+              )
+              .join("")}
+          </tbody>
+        `;
+        body.appendChild(table);
+      }
+
+      details.appendChild(body);
+      els.diagnosticsList.appendChild(details);
+    });
+  }
+
+  async function init() {
+    try {
+      const res = await fetch("/api/defaults");
+      if (res.ok) {
+        const defaults = await res.json();
+        if (defaults.default_ports) {
+          state.defaultPorts = defaults.default_ports;
+        }
+        const dbs = defaults.supported_databases || ["sqlite", "mysql", "postgres", "mssql", "oracle"];
+        [els.sourceDbType, els.targetDbType].forEach((sel) => {
+          sel.innerHTML = "";
+          dbs.forEach((db) => {
+            const opt = document.createElement("option");
+            opt.value = db;
+            opt.textContent = db;
+            sel.appendChild(opt);
+          });
+        });
+
+        applyConnectionDefaults("source", defaults.source);
+        applyConnectionDefaults("target", defaults.target);
+        if (defaults.batch_size) {
+          els.batchSize.value = defaults.batch_size;
+        }
+        if (Array.isArray(defaults.available_tables) && defaults.available_tables.length) {
+          renderTablesChecklist(defaults.available_tables);
+        }
+      }
+    } catch (err) {
+      showGlobalAlert(`Could not load defaults: ${err.message}`);
+    }
+
+    els.sourceDbType.addEventListener("change", () => toggleDialectFields("source"));
+    els.targetDbType.addEventListener("change", () => toggleDialectFields("target"));
+
+    els.btnTestSource.addEventListener("click", async () => {
+      showGlobalAlert("");
+      await testSingleConnection("source");
+    });
+
+    els.btnTestTarget.addEventListener("click", async () => {
+      showGlobalAlert("");
+      await testSingleConnection("target");
+    });
+
+    els.btnTestBoth.addEventListener("click", async () => {
+      showGlobalAlert("");
+      await Promise.all([testSingleConnection("source"), testSingleConnection("target")]);
+    });
+
+    els.btnSelectAll.addEventListener("click", () => {
+      els.tablesChecklist.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = true;
+      });
+      updateSelectedCount();
+    });
+
+    els.btnClearTables.addEventListener("click", () => {
+      els.tablesChecklist.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = false;
+      });
+      updateSelectedCount();
+    });
+
+    els.btnRunMigration.addEventListener("click", () => startMigrationJob(false));
+    els.btnRetryFailed.addEventListener("click", () => startMigrationJob(true));
+    els.btnRunValidation.addEventListener("click", runValidation);
+
+    els.statusFilters.addEventListener("change", renderResultsTable);
+    els.tableSearch.addEventListener("input", renderResultsTable);
+
+    await fetchLatestResults();
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

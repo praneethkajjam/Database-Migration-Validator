@@ -1,0 +1,88 @@
+{
+  "source_dialect": "sqlite",
+  "target_dialect": "sqlite",
+  "generated_at": "2026-12-05T15:01:49.578805+00:00",
+  "results": [
+    {
+      "table_name": "departments",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 3,
+      "rows_written": 3,
+      "duration_seconds": 0.0897,
+      "started_at": "2026-12-05T15:01:49.019062+00:00"
+    },
+    {
+      "table_name": "empty_audit_log",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 0,
+      "rows_written": 0,
+      "duration_seconds": 0.0403,
+      "started_at": "2026-12-05T15:01:49.059730+00:00"
+    },
+    {
+      "table_name": "large_blobs",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 2,
+      "rows_written": 2,
+      "duration_seconds": 0.054,
+      "started_at": "2026-12-05T15:01:49.114082+00:00"
+    },
+    {
+      "table_name": "order",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 2,
+      "rows_written": 2,
+      "duration_seconds": 0.0494,
+      "started_at": "2026-12-05T15:01:49.163814+00:00"
+    },
+    {
+      "table_name": "problematic_records",
+      "status": "FAILED",
+      "error_message": "format argument: %f requires a real number, not str",
+      "rows_read": 0,
+      "rows_written": 0,
+      "duration_seconds": 0.0315,
+      "started_at": "2026-12-05T15:01:49.196038+00:00"
+    },
+    {
+      "table_name": "projects",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 2,
+      "rows_written": 2,
+      "duration_seconds": 0.0537,
+      "started_at": "2026-12-05T15:01:49.249822+00:00"
+    },
+    {
+      "table_name": "special_chars_notes",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 3,
+      "rows_written": 3,
+      "duration_seconds": 0.0598,
+      "started_at": "2026-12-05T15:01:49.310016+00:00"
+    },
+    {
+      "table_name": "employees",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 3,
+      "rows_written": 3,
+      "duration_seconds": 0.1348,
+      "started_at": "2026-12-05T15:01:49.446853+00:00"
+    },
+    {
+      "table_name": "assignments",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 3,
+      "rows_written": 3,
+      "duration_seconds": 0.1279,
+      "started_at": "2026-12-05T15:01:49.575175+00:00"
+    }
+  ]
+}

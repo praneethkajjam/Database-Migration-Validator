@@ -33,22 +33,20 @@ db_migrator/
 ├── validate.py               # MigrationValidator (counts, schema, aggregates, 100-row sample)
 ├── seed_data.py              # Sample 9-table source DB generator with edge cases
 ├── app.py                    # Streamlit dashboard
+├── web/
+│   ├── main.py               # FastAPI backend
+│   └── static/               # Vanilla HTML/CSS/JS + Chart.js dashboard
 └── tests/
     └── test_migration.py     # Pytest suite (unit + SQLite E2E + MySQL/Postgres/MSSQL pairs)
 ```
 
 ## Setup & Quickstart
 
-### 1. Create a virtual environment and install dependencies
+### 1. Install dependencies
 
 ```bash
 cd db_migrator
-python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-# Linux / macOS:
-# source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Configure environment variables
@@ -73,11 +71,25 @@ python seed_data.py
 
 This creates 9 tables including foreign keys, empty tables, `NULL` values, special characters/Unicode, large text/BLOBs, reserved-word identifiers (`order`, `select`, `group`, `user`), and an intentionally problematic table (`problematic_records`).
 
-### 5. Launch the Streamlit dashboard
+### 5. Launch a dashboard (Two UIs)
 
-```bash
-streamlit run app.py
-```
+This project provides **two interchangeable UIs** built on top of the same migration and validation engine:
+
+1. **Streamlit + Plotly UI (port 8501)**
+
+   ```bash
+   python -m streamlit run app.py
+   ```
+
+   Open `http://localhost:8501` in your browser.
+
+2. **FastAPI + HTML/JS + Chart.js UI (port 8000)**
+
+   ```bash
+   python -m uvicorn web.main:app --reload --port 8000
+   ```
+
+   Open `http://localhost:8000` in your browser.
 
 ### 6. Run tests
 

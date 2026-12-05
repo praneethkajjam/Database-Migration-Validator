@@ -1,0 +1,175 @@
+"""API integration tests for the FastAPI web backend (web/main.py)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from adapters.base import ConnectionConfig  # noqa: E402
+from seed_data import seed_database  # noqa: E402
+from web.main import STATE, app  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with STATE.lock:
+        STATE.jobs.clear()
+        STATE.migration_results.clear()
+        STATE.validation_results.clear()
+        STATE.generated_at = None
+        STATE.last_source = None
+        STATE.last_target = None
+
+
+def test_static_assets_and_defaults() -> None:
+    client = TestClient(app)
+
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "Generic Database Migration Validator" in resp.text
+
+    for asset in ("/static/app.js", "/static/style.css"):
+        asset_resp = client.get(asset)
+        assert asset_resp.status_code == 200
+
+    defaults = client.get("/api/defaults")
+    assert defaults.status_code == 200
+    data = defaults.json()
+    assert "sqlite" in data["supported_databases"]
+    assert data["default_ports"]["postgres"] == 5432
+
+
+def test_test_connection_endpoint(tmp_path: Path) -> None:
+    src_db = tmp_path / "src.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(src_db)), include_problematic=False)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/test-connection",
+        json={"role": "source", "db_type": "sqlite", "database": str(src_db)},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert "departments" in body["tables"]
+
+    bad = client.post(
+        "/api/test-connection",
+        json={"role": "target", "db_type": "unknown_db"},
+    )
+    assert bad.status_code == 200
+    assert bad.json()["ok"] is False
+
+
+def test_migrate_validate_retry_results_and_csv(tmp_path: Path) -> None:
+    src_db = tmp_path / "src.db"
+    tgt_db = tmp_path / "tgt.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(src_db)), include_problematic=True)
+
+    source_cfg = {"db_type": "sqlite", "database": str(src_db)}
+    target_cfg = {"db_type": "sqlite", "database": str(tgt_db)}
+    client = TestClient(app)
+
+    # 1. Start migration
+    mig_resp = client.post(
+        "/api/migrate",
+        json={"source": source_cfg, "target": target_cfg, "batch_size": 100},
+    )
+    assert mig_resp.status_code == 200
+    job_id = mig_resp.json()["job_id"]
+
+    # 2. Poll progress until done
+    progress = {}
+    for _ in range(40):
+        p_resp = client.get(f"/api/migrate/{job_id}")
+        assert p_resp.status_code == 200
+        progress = p_resp.json()
+        if progress["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert progress["status"] == "completed"
+    assert progress["tables_done"] == 9
+    assert progress["total_tables"] == 9
+
+    # 3. Check results JSON
+    res_resp = client.get("/api/results")
+    assert res_resp.status_code == 200
+    res_data = res_resp.json()
+    assert res_data["has_results"] is True
+    assert res_data["summary"]["total_tables"] == 9
+    assert res_data["summary"]["transferred_correctly"] == 8
+
+    # 4. Run validation explicitly
+    val_resp = client.post(
+        "/api/validate",
+        json={"source": source_cfg, "target": target_cfg},
+    )
+    assert val_resp.status_code == 200
+    assert val_resp.json()["summary"]["total_tables"] == 9
+
+    # 5. Simulate a failed table in migration_results.json and test retry-failed
+    results_file = tmp_path / "migration_results.json"
+    saved = json.loads(results_file.read_text(encoding="utf-8"))
+    for entry in saved["results"]:
+        if entry["table_name"] == "departments":
+            entry["status"] = "FAILED"
+    results_file.write_text(json.dumps(saved), encoding="utf-8")
+
+    retry_resp = client.post(
+        "/api/retry-failed",
+        json={"source": source_cfg, "target": target_cfg},
+    )
+    assert retry_resp.status_code == 200
+    retry_job_id = retry_resp.json()["job_id"]
+
+    retry_progress = {}
+    for _ in range(40):
+        rp_resp = client.get(f"/api/migrate/{retry_job_id}")
+        assert rp_resp.status_code == 200
+        retry_progress = rp_resp.json()
+        if retry_progress["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert retry_progress["status"] == "completed"
+    # Both problematic_records (real failure) and departments (simulated failure) are retried
+    assert retry_progress["total_tables"] == 2
+    assert retry_progress["tables_done"] == 2
+
+    # Full 9-table validation summary is preserved after retry
+    after_retry = client.get("/api/results").json()
+    assert after_retry["summary"]["total_tables"] == 9
+
+    # 6. Download CSV report
+    csv_resp = client.get("/api/report.csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+    rows = list(csv.reader(io.StringIO(csv_resp.text)))
+    assert rows[0] == [
+        "Table",
+        "Status",
+        "Source Rows",
+        "Target Rows",
+        "Cols (Src/Tgt)",
+        "Sample Mismatches",
+        "Duration (s)",
+        "Error / Notes",
+    ]
+    assert len(rows) == 10  # header + 9 tables
+
+    # 7. Unknown job_id returns 404
+    missing = client.get("/api/migrate/nonexistent-id")
+    assert missing.status_code == 404
