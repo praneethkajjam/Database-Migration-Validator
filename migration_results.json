@@ -1,0 +1,97 @@
+{
+  "source_dialect": "mysql",
+  "target_dialect": "mysql",
+  "generated_at": "2026-12-05T17:28:05.844774+00:00",
+  "results": [
+    {
+      "table_name": "departments",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 10,
+      "rows_written": 10,
+      "duration_seconds": 0.0932,
+      "started_at": "2026-12-05T17:28:04.824205+00:00"
+    },
+    {
+      "table_name": "empty_audit_log",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 0,
+      "rows_written": 0,
+      "duration_seconds": 0.05,
+      "started_at": "2026-12-05T17:28:04.875372+00:00"
+    },
+    {
+      "table_name": "large_blobs",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 15,
+      "rows_written": 15,
+      "duration_seconds": 0.0742,
+      "started_at": "2026-12-05T17:28:04.950678+00:00"
+    },
+    {
+      "table_name": "order",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 25,
+      "rows_written": 25,
+      "duration_seconds": 0.0698,
+      "started_at": "2026-12-05T17:28:05.021743+00:00"
+    },
+    {
+      "table_name": "problematic_records",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 3,
+      "rows_written": 3,
+      "duration_seconds": 0.0967,
+      "started_at": "2026-12-05T17:28:05.119345+00:00"
+    },
+    {
+      "table_name": "projects",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 60,
+      "rows_written": 60,
+      "duration_seconds": 0.0646,
+      "started_at": "2026-12-05T17:28:05.185268+00:00"
+    },
+    {
+      "table_name": "special_chars_notes",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 30,
+      "rows_written": 30,
+      "duration_seconds": 0.0685,
+      "started_at": "2026-12-05T17:28:05.254724+00:00"
+    },
+    {
+      "table_name": "employees",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 500,
+      "rows_written": 500,
+      "duration_seconds": 0.1802,
+      "started_at": "2026-12-05T17:28:05.435713+00:00"
+    },
+    {
+      "table_name": "activity_logs",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 800,
+      "rows_written": 800,
+      "duration_seconds": 0.1993,
+      "started_at": "2026-12-05T17:28:05.636342+00:00"
+    },
+    {
+      "table_name": "assignments",
+      "status": "SUCCESS",
+      "error_message": "",
+      "rows_read": 1000,
+      "rows_written": 1000,
+      "duration_seconds": 0.2065,
+      "started_at": "2026-12-05T17:28:05.844091+00:00"
+    }
+  ]
+}
