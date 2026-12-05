@@ -167,6 +167,9 @@ class _AppState:
         self.last_source: ConnectionConfig | None = None
         self.last_target: ConnectionConfig | None = None
         self.is_demo: bool = False
+        self.run_mode: str | None = None
+        self.run_id: str | None = None
+        self.extra_target_tables: list[str] = []
         self.created_demo_databases: list[dict[str, Any]] = []
 
 
@@ -215,6 +218,28 @@ def _status_category(status: str) -> str:
     return "failed"
 
 
+def _normalize_validation_results(
+    val_results: list[TableValidationResult],
+) -> list[TableValidationResult]:
+    """Ensure consistent missing-table failure message without duplicating validation logic."""
+    for res in val_results:
+        if (
+            res.status == STATUS_FAILED
+            and res.error_message == "Table does not exist on target database."
+        ):
+            res.error_message = "Table missing in target"
+    return val_results
+
+
+def _compute_extra_target_tables(src: Any, tgt: Any) -> list[str]:
+    """Return tables present on target that do not exist on source."""
+    try:
+        src_lower = {t.lower() for t in src.list_tables()}
+        return [t for t in tgt.list_tables() if t.lower() not in src_lower]
+    except Exception:
+        return []
+
+
 def _build_results_payload(
     val_results: list[TableValidationResult],
     mig_results: list[TableMigrationResult],
@@ -222,6 +247,9 @@ def _build_results_payload(
     is_demo: bool = False,
     src_cfg: ConnectionConfig | None = None,
     tgt_cfg: ConnectionConfig | None = None,
+    run_mode: str | None = None,
+    run_id: str | None = None,
+    extra_target_tables: list[str] | None = None,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -252,10 +280,20 @@ def _build_results_payload(
         else None
     )
 
+    run_label = (
+        "Migrated and validated"
+        if run_mode == "migrated_and_validated"
+        else ("Validated only" if run_mode == "validated_only" else "")
+    )
+
     return {
         "has_results": total_tables > 0,
         "is_demo": is_demo,
+        "run_mode": run_mode,
+        "run_label": run_label,
+        "run_id": run_id,
         "generated_at": generated_at,
+        "extra_target_tables": list(extra_target_tables or []),
         "summary": {
             "total_tables": total_tables,
             "transferred_correctly": correct_count,
@@ -297,15 +335,16 @@ def _run_migration_job(
     retry_failed_only: bool,
 ) -> None:
     def _on_progress(done: int, total: int, tbl: str, state: str) -> None:
-        pct = int((done / max(total, 1)) * 100) if total > 0 else 0
+        pct = int((done / max(total, 1)) * 75) if total > 0 else 0
         _update_job(
             job_id,
+            migrate_step="migrating",
             tables_done=done,
             total_tables=total,
             current_table=tbl,
             current_state=state,
             percent=pct,
-            message=f"{state}: {tbl} ({done}/{total})",
+            message=f"Migrating: {tbl} ({done}/{total})",
         )
 
     try:
@@ -321,10 +360,11 @@ def _run_migration_job(
                 _update_job(
                     job_id,
                     status="completed",
+                    migrate_step="done",
                     tables_done=0,
                     total_tables=0,
                     current_table="",
-                    current_state="COMPLETED",
+                    current_state="DONE",
                     percent=100,
                     message="No failed tables found to retry.",
                     finished_at=datetime.now(timezone.utc).isoformat(),
@@ -334,8 +374,10 @@ def _run_migration_job(
             _update_job(
                 job_id,
                 status="validating",
+                migrate_step="validating",
                 current_state="VALIDATING",
-                message="Running post-migration validation...",
+                percent=82,
+                message="Validating migrated tables...",
             )
 
             validator = MigrationValidator(src, tgt)
@@ -344,7 +386,8 @@ def _run_migration_job(
                 if mig_results
                 else (selected_tables if selected_tables else None)
             )
-            val_results = validator.validate_all(val_tables)
+            val_results = _normalize_validation_results(validator.validate_all(val_tables))
+            extra_tables = _compute_extra_target_tables(src, tgt)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         with STATE.lock:
@@ -360,13 +403,17 @@ def _run_migration_job(
                 STATE.validation_results = val_results
             STATE.generated_at = now_iso
             STATE.is_demo = False
+            STATE.run_mode = "migrated_and_validated"
+            STATE.run_id = job_id
+            STATE.extra_target_tables = extra_tables
 
         _update_job(
             job_id,
             status="completed",
-            current_state="COMPLETED",
+            migrate_step="done",
+            current_state="DONE",
             percent=100,
-            message="Migration & validation complete!",
+            message="Done — Migration & validation complete!",
             finished_at=now_iso,
         )
     except Exception as exc:
@@ -392,13 +439,14 @@ def _start_migration_job(
     job_record = {
         "job_id": job_id,
         "status": "running",
+        "migrate_step": "migrating",
         "retry_failed_only": retry_failed_only,
         "tables_done": 0,
         "total_tables": 0,
         "current_table": "",
-        "current_state": "INITIALIZING",
+        "current_state": "MIGRATING",
         "percent": 0,
-        "message": "Initializing migration...",
+        "message": "Migrating tables...",
         "error": None,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "finished_at": None,
@@ -483,7 +531,8 @@ def _run_demo_job(job_id: str) -> None:
             )
 
             validator = MigrationValidator(src, tgt)
-            val_results = validator.validate_all()
+            val_results = _normalize_validation_results(validator.validate_all())
+            extra_tables = _compute_extra_target_tables(src, tgt)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         with STATE.lock:
@@ -491,6 +540,9 @@ def _run_demo_job(job_id: str) -> None:
             STATE.validation_results = val_results
             STATE.generated_at = now_iso
             STATE.is_demo = True
+            STATE.run_mode = "migrated_and_validated"
+            STATE.run_id = job_id
+            STATE.extra_target_tables = extra_tables
 
         _update_job(
             job_id,
@@ -666,34 +718,53 @@ def get_migration_progress(job_id: str) -> dict[str, Any]:
 
 @app.post("/api/validate")
 def run_validation(req: ValidateRequest) -> dict[str, Any]:
-    """Run post-migration validation and return per-table results."""
+    """Read-only validation: compare existing source and target tables without writing."""
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
+
+    # Prevent SQLite from creating an empty file during read-only validation
+    for label, cfg in (("source", src_cfg), ("target", tgt_cfg)):
+        if cfg.db_type == "sqlite" and cfg.database != ":memory:":
+            if not cfg.database or not Path(cfg.database).exists():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"SQLite {label} file not found: {cfg.database or '(empty path)'}",
+                )
+
     try:
         with get_adapter(src_cfg) as src, get_adapter(tgt_cfg) as tgt:
             validator = MigrationValidator(src, tgt, sample_size=req.sample_size)
-            val_results = validator.validate_all(
-                req.selected_tables if req.selected_tables else None
+            val_results = _normalize_validation_results(
+                validator.validate_all(
+                    req.selected_tables if req.selected_tables else None
+                )
             )
+            extra_tables = _compute_extra_target_tables(src, tgt)
     except Exception as exc:
         safe_err = _sanitize_secret(str(exc), src_cfg.password, tgt_cfg.password)
         logger.error("Validation run failed: %s", safe_err)
         raise HTTPException(status_code=400, detail=f"Validation failed: {safe_err}") from exc
 
     now_iso = datetime.now(timezone.utc).isoformat()
+    run_id = str(uuid.uuid4())
     with STATE.lock:
         STATE.validation_results = val_results
+        STATE.migration_results = []
         STATE.generated_at = now_iso
         STATE.is_demo = False
-        mig_results = list(STATE.migration_results)
-        is_demo = STATE.is_demo
+        STATE.run_mode = "validated_only"
+        STATE.run_id = run_id
+        STATE.extra_target_tables = extra_tables
 
     return _build_results_payload(
         val_results,
-        mig_results,
+        [],
         now_iso,
-        is_demo=is_demo,
+        is_demo=False,
         src_cfg=src_cfg,
         tgt_cfg=tgt_cfg,
+        run_mode="validated_only",
+        run_id=run_id,
+        extra_target_tables=extra_tables,
     )
 
 
@@ -727,6 +798,9 @@ def get_results() -> dict[str, Any]:
         is_demo = STATE.is_demo
         src_cfg = STATE.last_source
         tgt_cfg = STATE.last_target
+        run_mode = STATE.run_mode
+        run_id = STATE.run_id
+        extra_tables = list(STATE.extra_target_tables)
 
     return _build_results_payload(
         val_results,
@@ -735,6 +809,9 @@ def get_results() -> dict[str, Any]:
         is_demo=is_demo,
         src_cfg=src_cfg,
         tgt_cfg=tgt_cfg,
+        run_mode=run_mode,
+        run_id=run_id,
+        extra_target_tables=extra_tables,
     )
 
 

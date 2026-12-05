@@ -1254,6 +1254,76 @@ body {
   max-height: 240px;
 }
 
+.action-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.action-helper {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+/* Run Provenance Label */
+.run-provenance-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 16px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+
+.provenance-badge {
+  display: inline-block;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.provenance-badge.validated-only {
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.provenance-meta {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Extra Tables Card */
+.extra-tables-card {
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.extra-tables-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.extra-tables-header h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
 /* Confirmation Modal */
 .modal-backdrop {
   position: fixed;

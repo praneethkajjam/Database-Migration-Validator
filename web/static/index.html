@@ -206,9 +206,17 @@
 
         <!-- Actions -->
         <div class="actions-stack">
-          <div class="actions-row">
-            <button type="button" class="btn btn-primary flex-1" id="btn-run-migration">Run Migration</button>
-            <button type="button" class="btn btn-secondary flex-1" id="btn-run-validation">Run Validation</button>
+          <div class="action-item">
+            <button type="button" class="btn btn-primary btn-full" id="btn-run-migration">
+              Migrate and Validate
+            </button>
+            <p class="action-helper">Copies selected tables to target, then automatically validates them.</p>
+          </div>
+          <div class="action-item">
+            <button type="button" class="btn btn-secondary btn-full" id="btn-run-validation" disabled>
+              Validate only (no changes)
+            </button>
+            <p class="action-helper">Use this to check data that was already migrated, by this app or by another tool.</p>
           </div>
           <button type="button" class="btn btn-warning btn-full" id="btn-retry-failed">Retry Failed</button>
         </div>
@@ -256,6 +264,23 @@
             <span class="step-arrow" aria-hidden="true">→</span>
             <div class="step-item" data-step="done">
               <span class="step-dot">4</span>
+              <span class="step-label">Done</span>
+            </div>
+          </div>
+
+          <div id="migrate-stepper" class="demo-stepper hidden">
+            <div class="step-item" data-mstep="migrating">
+              <span class="step-dot">1</span>
+              <span class="step-label">Migrating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-mstep="validating">
+              <span class="step-dot">2</span>
+              <span class="step-label">Validating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-mstep="done">
+              <span class="step-dot">3</span>
               <span class="step-label">Done</span>
             </div>
           </div>
@@ -440,13 +465,19 @@
         <section class="card empty-state hidden" id="empty-state">
           <h3>Ready to Migrate &amp; Validate</h3>
           <p>
-            Configure Source &amp; Target connections in the sidebar, click <strong>Test Connection</strong>,
-            and run <strong>Run Migration</strong> or <strong>Run Validation</strong>.
+            Configure Source &amp; Target connections in the sidebar, click <strong>Test Connection</strong> on each side,
+            and run <strong>Migrate and Validate</strong> or <strong>Validate only (no changes)</strong>.
           </p>
         </section>
 
         <!-- Dashboard Content -->
         <div id="dashboard-content" class="hidden">
+          <!-- Run Provenance Label -->
+          <div class="run-provenance-bar hidden" id="run-provenance-banner">
+            <span class="provenance-badge" id="provenance-label">Migrated and validated</span>
+            <span class="provenance-meta" id="provenance-meta"></span>
+          </div>
+
           <!-- 5 Metric Cards -->
           <section class="metrics-grid">
             <div class="metric-card">
@@ -532,6 +563,15 @@
                 <tbody id="results-tbody"></tbody>
               </table>
             </div>
+          </section>
+
+          <!-- Extra Tables in Target (not counted as failures) -->
+          <section class="card extra-tables-card hidden" id="extra-target-tables-card">
+            <div class="extra-tables-header">
+              <h3>Extra tables in target</h3>
+              <span class="muted-small">Present in target database only — not counted as failures.</span>
+            </div>
+            <div id="extra-target-tables-list" class="test-db-tables"></div>
           </section>
 
           <!-- Failed & Partial Table Diagnostics -->

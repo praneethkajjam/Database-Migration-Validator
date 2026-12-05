@@ -32,6 +32,9 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         STATE.last_source = None
         STATE.last_target = None
         STATE.is_demo = False
+        STATE.run_mode = None
+        STATE.run_id = None
+        STATE.extra_target_tables.clear()
         STATE.created_demo_databases.clear()
 
 
@@ -53,6 +56,10 @@ def test_static_assets_and_defaults() -> None:
     assert "Download sample data script" in resp.text
     assert "sample_source.db" not in resp.text
     assert "sample_target.db" not in resp.text
+    assert "Migrate and Validate" in resp.text
+    assert "Validate only (no changes)" in resp.text
+    assert "Use this to check data that was already migrated, by this app or by another tool." in resp.text
+    assert "Extra tables in target" in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -537,6 +544,106 @@ def test_mode2_sample_db_creation_and_cleanup_docker_server() -> None:
     assert cleanup_resp["ok"] is True
     assert test_src_name in cleanup_resp["removed"]
     assert test_tgt_name in cleanup_resp["removed"]
+
+
+def test_validate_only_is_strictly_read_only_and_handles_missing_and_extra_tables(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    import sqlite3
+
+    src_db = tmp_path / "ro_src.db"
+    tgt_db = tmp_path / "ro_tgt.db"
+
+    # Build source with 2 tables: items (present in target) and missing_tbl (absent in target)
+    with sqlite3.connect(src_db) as conn:
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        conn.execute("INSERT INTO items VALUES (1, 'alpha'), (2, 'beta')")
+        conn.execute("CREATE TABLE missing_tbl (id INTEGER PRIMARY KEY, note TEXT)")
+        conn.execute("INSERT INTO missing_tbl VALUES (1, 'only in source')")
+        conn.commit()
+
+    # Build target with items (matching) and extra_only_tbl (only in target, no migration_log)
+    with sqlite3.connect(tgt_db) as conn:
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        conn.execute("INSERT INTO items VALUES (1, 'alpha'), (2, 'beta')")
+        conn.execute("CREATE TABLE extra_only_tbl (id INTEGER PRIMARY KEY, tag TEXT)")
+        conn.execute("INSERT INTO extra_only_tbl VALUES (10, 'extra')")
+        conn.commit()
+
+    src_sha_before = hashlib.sha256(src_db.read_bytes()).hexdigest()
+    tgt_sha_before = hashlib.sha256(tgt_db.read_bytes()).hexdigest()
+
+    client = TestClient(app)
+
+    # Non-existent SQLite target must fail cleanly without creating a file
+    missing_file = tmp_path / "never_created.db"
+    bad_val = client.post(
+        "/api/validate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(missing_file)},
+        },
+    )
+    assert bad_val.status_code == 400
+    assert not missing_file.exists()
+
+    # Read-only validation against existing source & target
+    val_resp = client.post(
+        "/api/validate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(tgt_db)},
+        },
+    )
+    assert val_resp.status_code == 200
+    body = val_resp.json()
+
+    # Confirm zero writes to source, target, or cwd migration_results.json
+    assert hashlib.sha256(src_db.read_bytes()).hexdigest() == src_sha_before
+    assert hashlib.sha256(tgt_db.read_bytes()).hexdigest() == tgt_sha_before
+    assert not (tmp_path / "migration_results.json").exists()
+
+    # Provenance metadata: Validated only + run_id + timestamp
+    assert body["run_mode"] == "validated_only"
+    assert body["run_label"] == "Validated only"
+    assert body["run_id"]
+    assert body["generated_at"]
+
+    # Extra target table is listed separately and NOT counted as a failure
+    assert body["extra_target_tables"] == ["extra_only_tbl"]
+    assert body["summary"]["total_tables"] == 2
+    assert body["summary"]["transferred_correctly"] == 1
+    assert body["summary"]["failed"] == 1
+
+    by_name = {r["table_name"]: r for r in body["results"]}
+    assert by_name["items"]["status_category"] == "correct"
+    assert by_name["missing_tbl"]["status_category"] == "failed"
+    assert by_name["missing_tbl"]["error_message"] == "Table missing in target"
+
+    # Now verify /api/migrate sets "Migrated and validated" provenance
+    mig_tgt_db = tmp_path / "mig_tgt.db"
+    mig_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(mig_tgt_db)},
+        },
+    )
+    assert mig_resp.status_code == 200
+    job_id = mig_resp.json()["job_id"]
+    for _ in range(40):
+        p = client.get(f"/api/migrate/{job_id}").json()
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    res_after = client.get("/api/results").json()
+    assert res_after["run_mode"] == "migrated_and_validated"
+    assert res_after["run_label"] == "Migrated and validated"
+    assert res_after["run_id"] == job_id
+    assert res_after["generated_at"]
+
 
 
 

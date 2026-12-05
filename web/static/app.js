@@ -2,6 +2,7 @@
   "use strict";
 
   const DEMO_STEPS = ["creating", "migrating", "validating", "done"];
+  const MIGRATE_STEPS = ["migrating", "validating", "done"];
 
   const state = {
     mode: null, // null (landing) | "demo" | "mode1" | "mode2"
@@ -13,6 +14,8 @@
       oracle: 1521,
     },
     availableTables: [],
+    sourceTestedOk: false,
+    targetTestedOk: false,
     latestPayload: null,
     donutChart: null,
     barChart: null,
@@ -124,6 +127,7 @@
 
     progressPanel: document.getElementById("progress-panel"),
     demoStepper: document.getElementById("demo-stepper"),
+    migrateStepper: document.getElementById("migrate-stepper"),
     progressTitle: document.getElementById("progress-title"),
     progressTablePill: document.getElementById("progress-table-pill"),
     progressCounter: document.getElementById("progress-counter"),
@@ -134,6 +138,12 @@
     emptyState: document.getElementById("empty-state"),
     dashboardContent: document.getElementById("dashboard-content"),
     btnDownloadCsvTop: document.getElementById("btn-download-csv-top"),
+
+    runProvenanceBanner: document.getElementById("run-provenance-banner"),
+    provenanceLabel: document.getElementById("provenance-label"),
+    provenanceMeta: document.getElementById("provenance-meta"),
+    extraTargetTablesCard: document.getElementById("extra-target-tables-card"),
+    extraTargetTablesList: document.getElementById("extra-target-tables-list"),
 
     metricTotal: document.getElementById("metric-total"),
     metricCorrect: document.getElementById("metric-correct"),
@@ -230,6 +240,12 @@
     btn.disabled = state.busy || !isConnectionReady(prefix);
   }
 
+  function updateValidateOnlyButtonState() {
+    if (!els.btnRunValidation) return;
+    els.btnRunValidation.disabled =
+      state.busy || !(state.sourceTestedOk && state.targetTestedOk);
+  }
+
   function isMode2ServerReady(which) {
     const isPrimary = which === "primary";
     const dbType = (isPrimary ? els.mode2DbType : els.mode2TgtDbType).value;
@@ -259,7 +275,6 @@
       els.btnResetDemo,
       els.btnResetDemoTop,
       els.btnRunMigration,
-      els.btnRunValidation,
       els.btnRetryFailed,
     ];
     controls.forEach((btn) => {
@@ -267,10 +282,13 @@
     });
     updateTestButtonState("source");
     updateTestButtonState("target");
+    updateValidateOnlyButtonState();
     updateMode2Buttons();
   }
 
   function resetSidebarForms() {
+    state.sourceTestedOk = false;
+    state.targetTestedOk = false;
     ["source", "target"].forEach((prefix) => {
       const isSource = prefix === "source";
       (isSource ? els.sourceDbType : els.targetDbType).value = "";
@@ -287,6 +305,7 @@
     renderTablesChecklist([]);
     updateTestButtonState("source");
     updateTestButtonState("target");
+    updateValidateOnlyButtonState();
   }
 
   function resetMode2Forms() {
@@ -405,13 +424,13 @@
     }
   }
 
-  function updateDemoStepper(currentStep, isError = false) {
-    const stepItems = els.demoStepper.querySelectorAll(".step-item");
-    const activeIdx = DEMO_STEPS.indexOf(currentStep);
+  function updateStepperElements(container, stepOrder, attrName, currentStep, isError = false) {
+    const stepItems = container.querySelectorAll(".step-item");
+    const activeIdx = stepOrder.indexOf(currentStep);
 
     stepItems.forEach((item) => {
-      const stepName = item.getAttribute("data-step");
-      const idx = DEMO_STEPS.indexOf(stepName);
+      const stepName = item.getAttribute(attrName);
+      const idx = stepOrder.indexOf(stepName);
       item.classList.remove("active", "done", "error");
 
       if (isError && idx === Math.max(activeIdx, 0)) {
@@ -422,6 +441,14 @@
         item.classList.add("active");
       }
     });
+  }
+
+  function updateDemoStepper(currentStep, isError = false) {
+    updateStepperElements(els.demoStepper, DEMO_STEPS, "data-step", currentStep, isError);
+  }
+
+  function updateMigrateStepper(currentStep, isError = false) {
+    updateStepperElements(els.migrateStepper, MIGRATE_STEPS, "data-mstep", currentStep, isError);
   }
 
   function toggleDialectFields(prefix) {
@@ -454,9 +481,13 @@
       statusBox.classList.add("hidden");
     }
     if (prefix === "source") {
+      state.sourceTestedOk = false;
       renderTablesChecklist([]);
+    } else {
+      state.targetTestedOk = false;
     }
     updateTestButtonState(prefix);
+    updateValidateOnlyButtonState();
   }
 
   function readConnectionConfig(prefix) {
@@ -557,10 +588,17 @@
       body: JSON.stringify(cfg),
     });
     const data = await res.json();
-    showConnectionStatus(prefix, Boolean(data.ok), data.message || "Unknown response");
-    if (prefix === "source" && data.ok && Array.isArray(data.tables)) {
-      renderTablesChecklist(data.tables);
+    const ok = Boolean(data.ok);
+    showConnectionStatus(prefix, ok, data.message || "Unknown response");
+    if (prefix === "source") {
+      state.sourceTestedOk = ok;
+      if (ok && Array.isArray(data.tables)) {
+        renderTablesChecklist(data.tables);
+      }
+    } else {
+      state.targetTestedOk = ok;
     }
+    updateValidateOnlyButtonState();
     return data;
   }
 
@@ -572,8 +610,19 @@
 
     if (job.is_demo) {
       els.demoStepper.classList.remove("hidden");
+      els.migrateStepper.classList.add("hidden");
       const step = job.status === "completed" ? "done" : job.demo_step || "creating";
       updateDemoStepper(step, job.status === "failed");
+    } else {
+      els.demoStepper.classList.add("hidden");
+      els.migrateStepper.classList.remove("hidden");
+      const mStep =
+        job.status === "completed"
+          ? "done"
+          : job.status === "validating"
+          ? "validating"
+          : job.migrate_step || "migrating";
+      updateMigrateStepper(mStep, job.status === "failed");
     }
 
     els.progressTitle.textContent =
@@ -724,12 +773,13 @@
     setBusy(true);
     els.progressPanel.classList.remove("hidden");
     els.demoStepper.classList.add("hidden");
-    els.progressTitle.textContent = "Running Post-Migration Validation...";
+    els.migrateStepper.classList.add("hidden");
+    els.progressTitle.textContent = "Validating Existing Tables (Read-Only)...";
     els.progressTablePill.textContent = "";
     els.progressCounter.textContent = "";
     els.progressFill.style.width = "60%";
     els.progressFill.classList.remove("done", "error");
-    els.progressMessage.textContent = "Comparing row counts, schemas, aggregates, and sample rows...";
+    els.progressMessage.textContent = "Comparing source and target without making any writes...";
 
     try {
       const res = await fetch("/api/validate", {
@@ -788,6 +838,37 @@
     els.emptyState.classList.add("hidden");
     els.dashboardContent.classList.remove("hidden");
     els.btnDownloadCsvTop.classList.remove("hidden");
+
+    if (payload.run_label) {
+      els.runProvenanceBanner.classList.remove("hidden");
+      els.provenanceLabel.textContent = payload.run_label;
+      els.provenanceLabel.classList.toggle(
+        "validated-only",
+        payload.run_mode === "validated_only"
+      );
+      const tsDisplay = payload.generated_at
+        ? new Date(payload.generated_at).toLocaleString()
+        : "";
+      els.provenanceMeta.textContent = [
+        payload.run_id ? `Run ID: ${payload.run_id}` : "",
+        tsDisplay ? `Timestamp: ${tsDisplay}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else {
+      els.runProvenanceBanner.classList.add("hidden");
+    }
+
+    const extraTables = payload.extra_target_tables || [];
+    if (extraTables.length) {
+      els.extraTargetTablesCard.classList.remove("hidden");
+      els.extraTargetTablesList.innerHTML = extraTables
+        .map((t) => `<span class="test-db-tbl-chip">${escapeHtml(t)}</span>`)
+        .join("");
+    } else {
+      els.extraTargetTablesCard.classList.add("hidden");
+      els.extraTargetTablesList.innerHTML = "";
+    }
 
     const s = payload.summary;
     els.metricTotal.textContent = s.total_tables;
@@ -1287,13 +1368,16 @@
       };
       applyConnectionToSidebar(role, sidebarCfg);
       if (role === "source") {
+        state.sourceTestedOk = true;
         if (Array.isArray(data.tables)) {
           renderTablesChecklist(data.tables);
         }
         showConnectionStatus("source", true, `Sample source ready (${data.database})`);
       } else {
+        state.targetTestedOk = true;
         showConnectionStatus("target", true, `Empty target ready (${data.database})`);
       }
+      updateValidateOnlyButtonState();
       await refreshDemoDatabasesList();
     } catch (err) {
       showMode2Box(els.mode2CreateStatus, false, `Error: ${err.message}`);
@@ -1363,7 +1447,11 @@
       els.sourcePassword,
       els.sourceDatabase,
     ].forEach((input) => {
-      input.addEventListener("input", () => updateTestButtonState("source"));
+      input.addEventListener("input", () => {
+        state.sourceTestedOk = false;
+        updateTestButtonState("source");
+        updateValidateOnlyButtonState();
+      });
     });
 
     [
@@ -1374,7 +1462,11 @@
       els.targetPassword,
       els.targetDatabase,
     ].forEach((input) => {
-      input.addEventListener("input", () => updateTestButtonState("target"));
+      input.addEventListener("input", () => {
+        state.targetTestedOk = false;
+        updateTestButtonState("target");
+        updateValidateOnlyButtonState();
+      });
     });
 
     els.mode2DbType.addEventListener("change", () => toggleMode2ServerFields("primary"));

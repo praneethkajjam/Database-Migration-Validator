@@ -12,7 +12,12 @@ Open `http://localhost:8000` and click **Start demo** — no external database, 
 
 ### Mode 1: I have my own database
 
-Choose **I have my own database** on the landing page. All fields start empty with no demo defaults (`Select database type` placeholder; only the default port is filled after picking a database type). Enter your existing source and target details (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, choose tables to migrate, and inspect validation results. Credentials stay in session memory only.
+Choose **I have my own database** on the landing page. All fields start empty with no demo defaults (`Select database type` placeholder; only the default port is filled after picking a database type). Enter your existing source and target details (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, choose tables, and click either action:
+
+- **Migrate and Validate**: Copies selected tables from source to target, then automatically validates them and opens the results dashboard.
+- **Validate only (no changes)**: Read-only check of existing source and target tables without writing anything (use this to check data that was already migrated, by this app or by another tool).
+
+Credentials stay in session memory only.
 
 ### Mode 2: I have a database server but no data
 
