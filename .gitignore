@@ -5,3 +5,4 @@ __pycache__/
 venv/
 .env
 *.db
+demo_data/

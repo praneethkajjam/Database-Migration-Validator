@@ -1,7 +1,10 @@
 (() => {
   "use strict";
 
+  const DEMO_STEPS = ["creating", "migrating", "validating", "done"];
+
   const state = {
+    mode: null, // null (landing) | "demo" | "mode1" | "mode2"
     defaultPorts: {
       mysql: 3306,
       postgres: 5432,
@@ -17,6 +20,23 @@
   };
 
   const els = {
+    landingView: document.getElementById("landing-view"),
+    workspaceView: document.getElementById("workspace-view"),
+    appShell: document.getElementById("app-shell"),
+    sidebar: document.getElementById("sidebar"),
+    activeModePill: document.getElementById("active-mode-pill"),
+    linkChangeMode: document.getElementById("link-change-mode"),
+
+    btnStartDemo: document.getElementById("btn-start-demo"),
+    btnEnterMode1: document.getElementById("btn-enter-mode-1"),
+    btnEnterMode2: document.getElementById("btn-enter-mode-2"),
+    btnResetDemo: document.getElementById("btn-reset-demo"),
+    btnResetDemoTop: document.getElementById("btn-reset-demo-top"),
+
+    mainHeading: document.getElementById("main-heading"),
+    mainSubtitle: document.getElementById("main-subtitle"),
+    mode2Notice: document.getElementById("mode2-notice"),
+
     sourceDbType: document.getElementById("source-db-type"),
     sourceSqliteFields: document.getElementById("source-sqlite-fields"),
     sourceNetworkFields: document.getElementById("source-network-fields"),
@@ -26,6 +46,7 @@
     sourceUser: document.getElementById("source-user"),
     sourcePassword: document.getElementById("source-password"),
     sourceDatabase: document.getElementById("source-database"),
+    sourceDatabaseLabel: document.getElementById("source-database-label"),
     sourceConnStatus: document.getElementById("source-conn-status"),
 
     targetDbType: document.getElementById("target-db-type"),
@@ -37,11 +58,11 @@
     targetUser: document.getElementById("target-user"),
     targetPassword: document.getElementById("target-password"),
     targetDatabase: document.getElementById("target-database"),
+    targetDatabaseLabel: document.getElementById("target-database-label"),
     targetConnStatus: document.getElementById("target-conn-status"),
 
     btnTestSource: document.getElementById("btn-test-source"),
     btnTestTarget: document.getElementById("btn-test-target"),
-    btnTestBoth: document.getElementById("btn-test-both"),
     btnSelectAll: document.getElementById("btn-select-all"),
     btnClearTables: document.getElementById("btn-clear-tables"),
     tablesChecklist: document.getElementById("tables-checklist"),
@@ -53,6 +74,7 @@
     btnRetryFailed: document.getElementById("btn-retry-failed"),
 
     progressPanel: document.getElementById("progress-panel"),
+    demoStepper: document.getElementById("demo-stepper"),
     progressTitle: document.getElementById("progress-title"),
     progressTablePill: document.getElementById("progress-table-pill"),
     progressCounter: document.getElementById("progress-counter"),
@@ -100,15 +122,104 @@
   function setBusy(isBusy) {
     state.busy = isBusy;
     const controls = [
+      els.btnStartDemo,
+      els.btnResetDemo,
+      els.btnResetDemoTop,
       els.btnRunMigration,
       els.btnRunValidation,
       els.btnRetryFailed,
       els.btnTestSource,
       els.btnTestTarget,
-      els.btnTestBoth,
     ];
     controls.forEach((btn) => {
       if (btn) btn.disabled = isBusy;
+    });
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function switchToLanding(event) {
+    if (event) event.preventDefault();
+    stopPolling();
+    setBusy(false);
+    showGlobalAlert("");
+    state.mode = null;
+    els.workspaceView.classList.add("hidden");
+    els.landingView.classList.remove("hidden");
+  }
+
+  function enterMode(mode) {
+    stopPolling();
+    showGlobalAlert("");
+    state.mode = mode;
+
+    els.landingView.classList.add("hidden");
+    els.workspaceView.classList.remove("hidden");
+    els.mode2Notice.classList.add("hidden");
+    els.progressPanel.classList.add("hidden");
+
+    if (mode === "demo") {
+      els.activeModePill.textContent = "Demo Mode";
+      els.appShell.classList.add("demo-layout");
+      els.sidebar.classList.add("hidden");
+      els.btnResetDemo.classList.remove("hidden");
+      els.btnResetDemoTop.classList.remove("hidden");
+      els.demoStepper.classList.remove("hidden");
+      els.mainHeading.textContent = "Interactive SQLite Demo";
+      els.mainSubtitle.textContent =
+        "Runs locally inside demo_data/ with sample tables, foreign keys, NULLs, partial transfer, and an intentional failure.";
+      els.emptyState.classList.add("hidden");
+    } else if (mode === "mode1") {
+      els.activeModePill.textContent = "Mode 1: Own Database";
+      els.appShell.classList.remove("demo-layout");
+      els.sidebar.classList.remove("hidden");
+      els.btnResetDemo.classList.add("hidden");
+      els.btnResetDemoTop.classList.add("hidden");
+      els.demoStepper.classList.add("hidden");
+      els.mainHeading.textContent = "Generic Database Migration Validator";
+      els.mainSubtitle.textContent =
+        "Connect your source and target databases, select tables, migrate, and verify integrity.";
+      if (!state.latestPayload || !state.latestPayload.has_results) {
+        els.emptyState.classList.remove("hidden");
+        els.dashboardContent.classList.add("hidden");
+      }
+    } else if (mode === "mode2") {
+      els.activeModePill.textContent = "Mode 2: Sample Server DB";
+      els.appShell.classList.add("demo-layout");
+      els.sidebar.classList.add("hidden");
+      els.btnResetDemo.classList.add("hidden");
+      els.btnResetDemoTop.classList.add("hidden");
+      els.demoStepper.classList.add("hidden");
+      els.mainHeading.textContent = "Create Sample Database on Your Server";
+      els.mainSubtitle.textContent =
+        "Provision a new sample database on your own database server and run end-to-end validation.";
+      els.emptyState.classList.add("hidden");
+      els.dashboardContent.classList.add("hidden");
+      els.mode2Notice.classList.remove("hidden");
+    }
+  }
+
+  function updateDemoStepper(currentStep, isError = false) {
+    const stepItems = els.demoStepper.querySelectorAll(".step-item");
+    const activeIdx = DEMO_STEPS.indexOf(currentStep);
+
+    stepItems.forEach((item) => {
+      const stepName = item.getAttribute("data-step");
+      const idx = DEMO_STEPS.indexOf(stepName);
+      item.classList.remove("active", "done", "error");
+
+      if (isError && idx === Math.max(activeIdx, 0)) {
+        item.classList.add("error");
+      } else if (currentStep === "done" || (activeIdx >= 0 && idx < activeIdx)) {
+        item.classList.add("done");
+      } else if (idx === activeIdx) {
+        item.classList.add("active");
+      }
     });
   }
 
@@ -117,6 +228,7 @@
     const sqliteBox = prefix === "source" ? els.sourceSqliteFields : els.targetSqliteFields;
     const netBox = prefix === "source" ? els.sourceNetworkFields : els.targetNetworkFields;
     const portInput = prefix === "source" ? els.sourcePort : els.targetPort;
+    const dbLabel = prefix === "source" ? els.sourceDatabaseLabel : els.targetDatabaseLabel;
 
     if (dbType === "sqlite") {
       sqliteBox.classList.remove("hidden");
@@ -124,6 +236,7 @@
     } else {
       sqliteBox.classList.add("hidden");
       netBox.classList.remove("hidden");
+      dbLabel.textContent = dbType === "oracle" ? "Service name" : "Database name";
       const defaultPort = state.defaultPorts[dbType];
       const currentPort = portInput.value.trim();
       const knownDefaultPorts = Object.values(state.defaultPorts).map(String);
@@ -245,17 +358,26 @@
     const total = job.total_tables ?? 0;
     const pct = job.percent ?? 0;
 
+    if (job.is_demo) {
+      els.demoStepper.classList.remove("hidden");
+      const step = job.status === "completed" ? "done" : job.demo_step || "creating";
+      updateDemoStepper(step, job.status === "failed");
+    }
+
     els.progressTitle.textContent =
       job.status === "completed"
-        ? "Migration & Validation Complete"
+        ? "Done — Migration & Validation Complete"
         : job.status === "failed"
         ? "Migration Failed"
         : job.status === "validating"
         ? "Validating Target Tables..."
+        : job.demo_step === "creating"
+        ? "Creating Sample Data..."
         : "Migrating Tables...";
 
     els.progressTablePill.textContent = job.current_table ? job.current_table : "";
-    els.progressCounter.textContent = `${done} / ${total} (${pct}%)`;
+    els.progressCounter.textContent =
+      total > 0 ? `${done} / ${total} (${pct}%)` : `${pct}%`;
     els.progressFill.style.width = `${pct}%`;
     els.progressFill.classList.remove("done", "error");
     if (job.status === "completed") {
@@ -264,13 +386,6 @@
       els.progressFill.classList.add("error");
     }
     els.progressMessage.textContent = job.message || "";
-  }
-
-  function stopPolling() {
-    if (state.pollTimer) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-    }
   }
 
   async function pollJob(jobId) {
@@ -299,7 +414,37 @@
     };
     await check();
     if (state.busy) {
-      state.pollTimer = setInterval(check, 500);
+      state.pollTimer = setInterval(check, 400);
+    }
+  }
+
+  async function runDemo(reset = false) {
+    enterMode("demo");
+    showGlobalAlert("");
+    setBusy(true);
+    els.dashboardContent.classList.add("hidden");
+    updateProgressUI({
+      is_demo: true,
+      demo_step: "creating",
+      status: "running",
+      tables_done: 0,
+      total_tables: 0,
+      current_table: "",
+      percent: 5,
+      message: reset ? "Resetting demo_data/ and creating fresh sample data..." : "Creating sample data in demo_data/...",
+    });
+
+    try {
+      const endpoint = reset ? "/api/demo/reset" : "/api/demo/start";
+      const res = await fetch(endpoint, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      await pollJob(data.job_id);
+    } catch (err) {
+      setBusy(false);
+      showGlobalAlert(`Could not start demo: ${err.message}`);
     }
   }
 
@@ -343,6 +488,7 @@
     showGlobalAlert("");
     setBusy(true);
     els.progressPanel.classList.remove("hidden");
+    els.demoStepper.classList.add("hidden");
     els.progressTitle.textContent = "Running Post-Migration Validation...";
     els.progressTablePill.textContent = "";
     els.progressCounter.textContent = "";
@@ -390,8 +536,14 @@
 
   function renderDashboard(payload) {
     state.latestPayload = payload;
+    if (state.mode === null || state.mode === "mode2") {
+      return;
+    }
+
     if (!payload || !payload.has_results) {
-      els.emptyState.classList.remove("hidden");
+      if (state.mode === "mode1") {
+        els.emptyState.classList.remove("hidden");
+      }
       els.dashboardContent.classList.add("hidden");
       els.btnDownloadCsvTop.classList.add("hidden");
       return;
@@ -519,6 +671,9 @@
         r.duration_seconds !== null && r.duration_seconds !== undefined
           ? Number(r.duration_seconds).toFixed(4)
           : "—";
+      const demoNoteHtml = r.demo_note
+        ? `<div class="demo-note-badge">${escapeHtml(r.demo_note)}</div>`
+        : "";
       tr.innerHTML = `
         <td><strong>${escapeHtml(r.table_name)}</strong></td>
         <td><span class="status-pill ${escapeHtml(r.status_category)}">${escapeHtml(r.status)}</span></td>
@@ -527,7 +682,10 @@
         <td class="num">${escapeHtml(r.source_col_count)}/${escapeHtml(r.target_col_count)}</td>
         <td class="num">${escapeHtml(r.sample_mismatches)}/${escapeHtml(r.sample_checked)}</td>
         <td class="num">${escapeHtml(durationText)}</td>
-        <td class="error-cell">${escapeHtml(r.error_notes || "")}</td>
+        <td class="error-cell">
+          ${escapeHtml(r.error_notes || "")}
+          ${demoNoteHtml}
+        </td>
       `;
       els.resultsTbody.appendChild(tr);
     });
@@ -553,6 +711,13 @@
 
       const body = document.createElement("div");
       body.className = "diag-body";
+
+      if (r.demo_note) {
+        const noteDiv = document.createElement("div");
+        noteDiv.className = "demo-note-badge";
+        noteDiv.textContent = r.demo_note;
+        body.appendChild(noteDiv);
+      }
 
       if (r.error_message) {
         const errDiv = document.createElement("div");
@@ -636,6 +801,13 @@
       showGlobalAlert(`Could not load defaults: ${err.message}`);
     }
 
+    els.btnStartDemo.addEventListener("click", () => runDemo(false));
+    els.btnResetDemo.addEventListener("click", () => runDemo(true));
+    els.btnResetDemoTop.addEventListener("click", () => runDemo(true));
+    els.btnEnterMode1.addEventListener("click", () => enterMode("mode1"));
+    els.btnEnterMode2.addEventListener("click", () => enterMode("mode2"));
+    els.linkChangeMode.addEventListener("click", switchToLanding);
+
     els.sourceDbType.addEventListener("change", () => toggleDialectFields("source"));
     els.targetDbType.addEventListener("change", () => toggleDialectFields("target"));
 
@@ -647,11 +819,6 @@
     els.btnTestTarget.addEventListener("click", async () => {
       showGlobalAlert("");
       await testSingleConnection("target");
-    });
-
-    els.btnTestBoth.addEventListener("click", async () => {
-      showGlobalAlert("");
-      await Promise.all([testSingleConnection("source"), testSingleConnection("target")]);
     });
 
     els.btnSelectAll.addEventListener("click", () => {
@@ -674,8 +841,6 @@
 
     els.statusFilters.addEventListener("change", renderResultsTable);
     els.tableSearch.addEventListener("input", renderResultsTable);
-
-    await fetchLatestResults();
   }
 
   document.addEventListener("DOMContentLoaded", init);

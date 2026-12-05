@@ -8,293 +8,394 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Sidebar Configuration -->
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <span class="logo-badge">DB</span>
-        <div>
-          <h2>Connections</h2>
-          <p class="muted-small">Source &amp; Target Dialects</p>
+  <!-- Landing View: Choose your setup -->
+  <div id="landing-view" class="landing-shell">
+    <div class="landing-container">
+      <header class="landing-header">
+        <div class="brand-row">
+          <span class="logo-badge">DB</span>
+          <span class="brand-name">Generic Database Migration Validator</span>
         </div>
-      </div>
-
-      <!-- Source DB -->
-      <section class="conn-card" id="source-section">
-        <div class="conn-card-header">
-          <h3>Source DB</h3>
-          <button type="button" class="btn btn-xs btn-outline" id="btn-test-source">Test Connection</button>
-        </div>
-        <div class="form-group">
-          <label for="source-db-type">Source DB Type</label>
-          <select id="source-db-type" class="input"></select>
-        </div>
-        <div id="source-sqlite-fields" class="sqlite-fields">
-          <div class="form-group">
-            <label for="source-sqlite-path">Source SQLite Path</label>
-            <input type="text" id="source-sqlite-path" class="input" placeholder="./sample_source.db" />
-          </div>
-        </div>
-        <div id="source-network-fields" class="network-fields hidden">
-          <div class="form-row">
-            <div class="form-group flex-2">
-              <label for="source-host">Host</label>
-              <input type="text" id="source-host" class="input" placeholder="localhost" />
-            </div>
-            <div class="form-group flex-1">
-              <label for="source-port">Port</label>
-              <input type="text" id="source-port" class="input" placeholder="5432" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group flex-1">
-              <label for="source-user">User</label>
-              <input type="text" id="source-user" class="input" />
-            </div>
-            <div class="form-group flex-1">
-              <label for="source-password">Password</label>
-              <input type="password" id="source-password" class="input" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="source-database">Database / Service</label>
-            <input type="text" id="source-database" class="input" />
-          </div>
-        </div>
-        <div id="source-conn-status" class="conn-status hidden"></div>
-      </section>
-
-      <!-- Target DB -->
-      <section class="conn-card" id="target-section">
-        <div class="conn-card-header">
-          <h3>Target DB</h3>
-          <button type="button" class="btn btn-xs btn-outline" id="btn-test-target">Test Connection</button>
-        </div>
-        <div class="form-group">
-          <label for="target-db-type">Target DB Type</label>
-          <select id="target-db-type" class="input"></select>
-        </div>
-        <div id="target-sqlite-fields" class="sqlite-fields">
-          <div class="form-group">
-            <label for="target-sqlite-path">Target SQLite Path</label>
-            <input type="text" id="target-sqlite-path" class="input" placeholder="./sample_target.db" />
-          </div>
-        </div>
-        <div id="target-network-fields" class="network-fields hidden">
-          <div class="form-row">
-            <div class="form-group flex-2">
-              <label for="target-host">Host</label>
-              <input type="text" id="target-host" class="input" placeholder="localhost" />
-            </div>
-            <div class="form-group flex-1">
-              <label for="target-port">Port</label>
-              <input type="text" id="target-port" class="input" placeholder="3306" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group flex-1">
-              <label for="target-user">User</label>
-              <input type="text" id="target-user" class="input" />
-            </div>
-            <div class="form-group flex-1">
-              <label for="target-password">Password</label>
-              <input type="password" id="target-password" class="input" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="target-database">Database / Service</label>
-            <input type="text" id="target-database" class="input" />
-          </div>
-        </div>
-        <div id="target-conn-status" class="conn-status hidden"></div>
-      </section>
-
-      <button type="button" class="btn btn-secondary btn-full" id="btn-test-both">
-        Test Both Connections
-      </button>
-
-      <!-- Table selection & batch size -->
-      <section class="conn-card">
-        <div class="conn-card-header">
-          <h3>Select Tables</h3>
-          <span class="table-count-badge" id="selected-tables-count">0/0</span>
-        </div>
-        <div class="table-select-actions">
-          <button type="button" class="link-btn" id="btn-select-all">Select all</button>
-          <button type="button" class="link-btn" id="btn-clear-tables">Clear</button>
-        </div>
-        <div id="tables-checklist" class="tables-checklist">
-          <p class="muted-small">Test source connection to load tables.</p>
-        </div>
-
-        <div class="form-group batch-group">
-          <label for="batch-size">Batch Size</label>
-          <input type="number" id="batch-size" class="input" min="50" max="50000" step="100" value="1000" />
-        </div>
-      </section>
-
-      <!-- Actions -->
-      <div class="actions-stack">
-        <div class="actions-row">
-          <button type="button" class="btn btn-primary flex-1" id="btn-run-migration">Run Migration</button>
-          <button type="button" class="btn btn-secondary flex-1" id="btn-run-validation">Run Validation</button>
-        </div>
-        <button type="button" class="btn btn-warning btn-full" id="btn-retry-failed">Retry Failed</button>
-      </div>
-    </aside>
-
-    <!-- Main Dashboard -->
-    <main class="main-content">
-      <header class="page-header">
-        <div>
-          <h1>Generic Database Migration Validator</h1>
-          <p class="subtitle">
-            Migrate schemas and data across SQL dialects via a pluggable adapter architecture, then verify integrity.
-          </p>
-        </div>
-        <div class="header-actions" id="header-export-actions">
-          <a href="/api/report.csv" class="btn btn-outline hidden" id="btn-download-csv-top" download="migration_validation_report.csv">
-            Download CSV
-          </a>
-        </div>
+        <h1>Choose your setup</h1>
+        <p class="landing-subtitle">
+          Migrate schemas and data across SQL dialects, then verify row counts, aggregates, and sample rows.
+        </p>
       </header>
 
-      <!-- Live Progress Card -->
-      <section class="card progress-card hidden" id="progress-panel">
-        <div class="progress-top">
-          <div>
-            <span class="progress-title" id="progress-title">Initializing migration...</span>
-            <span class="progress-table-pill" id="progress-table-pill"></span>
-          </div>
-          <span class="progress-counter" id="progress-counter">0 / 0 (0%)</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="progress-fill" style="width: 0%;"></div>
-        </div>
-        <p class="progress-message" id="progress-message"></p>
-      </section>
-
-      <!-- Global alert / error banner -->
-      <div class="alert alert-error hidden" id="global-alert"></div>
-
-      <!-- Empty state -->
-      <section class="card empty-state" id="empty-state">
-        <h3>Ready to Migrate &amp; Validate</h3>
-        <p>
-          Configure Source &amp; Target connections in the sidebar, click <strong>Test Connection</strong>,
-          and run <strong>Run Migration</strong> or <strong>Run Validation</strong>.
+      <!-- Hero Card: Mode 3 Demo (default) -->
+      <section class="hero-card" aria-labelledby="hero-title">
+        <div class="hero-badge">Recommended quick start</div>
+        <h2 id="hero-title">Try the demo: no database needed</h2>
+        <button type="button" id="btn-start-demo" class="btn btn-hero">
+          Start demo
+        </button>
+        <p class="hero-note">
+          Takes about 30 seconds. Nothing is installed or changed on your computer.
         </p>
       </section>
 
-      <!-- Dashboard Content -->
-      <div id="dashboard-content" class="hidden">
-        <!-- 5 Metric Cards -->
-        <section class="metrics-grid">
-          <div class="metric-card">
-            <span class="metric-label">Total Tables</span>
-            <span class="metric-value" id="metric-total">0</span>
-          </div>
-          <div class="metric-card metric-correct">
-            <span class="metric-label">Transferred Correctly</span>
-            <span class="metric-value" id="metric-correct">0</span>
-          </div>
-          <div class="metric-card metric-partial">
-            <span class="metric-label">Partially Transferred</span>
-            <span class="metric-value" id="metric-partial">0</span>
-          </div>
-          <div class="metric-card metric-failed">
-            <span class="metric-label">Failed</span>
-            <span class="metric-value" id="metric-failed">0</span>
-          </div>
-          <div class="metric-card metric-rate">
-            <span class="metric-label">Success %</span>
-            <span class="metric-value" id="metric-success-pct">0%</span>
-          </div>
+      <!-- Secondary Mode Cards -->
+      <div class="secondary-modes-grid">
+        <section class="mode-card" id="card-mode-1">
+          <div class="mode-tag">Mode 1</div>
+          <h3>I have my own database</h3>
+          <p>
+            Connect your existing source and target databases, choose tables, run migration, and inspect validation results.
+          </p>
+          <button type="button" id="btn-enter-mode-1" class="btn btn-outline">
+            Connect own databases
+          </button>
         </section>
 
-        <!-- Charts Grid -->
-        <section class="charts-grid">
-          <div class="card chart-card">
-            <h3>Validation Status Breakdown</h3>
-            <div class="chart-wrapper">
-              <canvas id="donut-chart"></canvas>
-            </div>
-          </div>
-          <div class="card chart-card">
-            <h3>Source Rows vs Target Rows per Table</h3>
-            <div class="chart-wrapper">
-              <canvas id="bar-chart"></canvas>
-            </div>
-          </div>
-        </section>
-
-        <!-- Filterable Results Table -->
-        <section class="card results-card">
-          <div class="results-header">
-            <h3>Validation Results</h3>
-            <div class="filters-bar">
-              <div class="status-filters" id="status-filters">
-                <label class="filter-chip chip-correct">
-                  <input type="checkbox" value="correct" checked />
-                  <span>Correct</span>
-                </label>
-                <label class="filter-chip chip-partial">
-                  <input type="checkbox" value="partial" checked />
-                  <span>Partial</span>
-                </label>
-                <label class="filter-chip chip-failed">
-                  <input type="checkbox" value="failed" checked />
-                  <span>Failed</span>
-                </label>
-              </div>
-              <input
-                type="search"
-                id="table-search"
-                class="input search-input"
-                placeholder="Filter tables..."
-              />
-            </div>
-          </div>
-
-          <div class="table-scroll">
-            <table class="results-table" id="results-table">
-              <thead>
-                <tr>
-                  <th>Table</th>
-                  <th>Status</th>
-                  <th class="num">Source Rows</th>
-                  <th class="num">Target Rows</th>
-                  <th class="num">Cols (Src/Tgt)</th>
-                  <th class="num">Sample Mismatches</th>
-                  <th class="num">Duration (s)</th>
-                  <th>Error / Notes</th>
-                </tr>
-              </thead>
-              <tbody id="results-tbody"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- Failed & Partial Table Diagnostics -->
-        <section class="card diagnostics-card hidden" id="diagnostics-section">
-          <h3>Failed &amp; Partial Table Diagnostics</h3>
-          <div id="diagnostics-list" class="diagnostics-list"></div>
-        </section>
-
-        <!-- Export Report -->
-        <section class="card export-card">
-          <h3>Export Report</h3>
-          <div class="export-buttons">
-            <a href="/api/report.csv" class="btn btn-primary" id="btn-download-csv" download="migration_validation_report.csv">
-              Download Report (CSV)
-            </a>
-            <a href="/api/report.json" class="btn btn-outline" id="btn-download-json" download="migration_validation_report.json">
-              Download Report (JSON)
-            </a>
-          </div>
+        <section class="mode-card" id="card-mode-2">
+          <div class="mode-tag">Mode 2</div>
+          <h3>I have a database server but no data</h3>
+          <p>
+            Log into your database server, create a fresh sample database with test tables, and run a full migration.
+          </p>
+          <button type="button" id="btn-enter-mode-2" class="btn btn-outline">
+            Create sample database
+          </button>
         </section>
       </div>
-    </main>
+    </div>
+  </div>
+
+  <!-- Workspace View (all modes after landing) -->
+  <div id="workspace-view" class="workspace-shell hidden">
+    <!-- Persistent Top Bar with "Change mode" link -->
+    <nav class="top-nav">
+      <div class="top-nav-left">
+        <span class="logo-badge">DB</span>
+        <span class="top-nav-title">Database Migration Validator</span>
+        <span class="mode-pill" id="active-mode-pill">Demo Mode</span>
+      </div>
+      <div class="top-nav-right">
+        <button type="button" id="btn-reset-demo-top" class="btn btn-xs btn-outline hidden">
+          Reset demo
+        </button>
+        <a href="#choose-setup" id="link-change-mode" class="change-mode-link">
+          ← Change mode
+        </a>
+      </div>
+    </nav>
+
+    <div id="app-shell" class="app-shell">
+      <!-- Sidebar Configuration (Mode 1 & Mode 2) -->
+      <aside id="sidebar" class="sidebar hidden">
+        <div class="sidebar-header">
+          <div>
+            <h2>Connections</h2>
+            <p class="muted-small" id="sidebar-subtitle">Source &amp; Target Dialects</p>
+          </div>
+        </div>
+
+        <!-- Source DB -->
+        <section class="conn-card" id="source-section">
+          <div class="conn-card-header">
+            <h3>Source DB</h3>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-source">Test Connection</button>
+          </div>
+          <div class="form-group">
+            <label for="source-db-type">Source DB Type</label>
+            <select id="source-db-type" class="input"></select>
+          </div>
+          <div id="source-sqlite-fields" class="sqlite-fields">
+            <div class="form-group">
+              <label for="source-sqlite-path">Source SQLite Path</label>
+              <input type="text" id="source-sqlite-path" class="input" placeholder="./sample_source.db" />
+            </div>
+          </div>
+          <div id="source-network-fields" class="network-fields hidden">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="source-host">Host</label>
+                <input type="text" id="source-host" class="input" placeholder="localhost" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="source-port">Port</label>
+                <input type="text" id="source-port" class="input" placeholder="5432" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label for="source-user">Username</label>
+                <input type="text" id="source-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="source-password">Password</label>
+                <input type="password" id="source-password" class="input" autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="source-database" id="source-database-label">Database name</label>
+              <input type="text" id="source-database" class="input" />
+            </div>
+          </div>
+          <div id="source-conn-status" class="conn-status hidden"></div>
+        </section>
+
+        <!-- Target DB -->
+        <section class="conn-card" id="target-section">
+          <div class="conn-card-header">
+            <h3>Target DB</h3>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-target">Test Connection</button>
+          </div>
+          <div class="form-group">
+            <label for="target-db-type">Target DB Type</label>
+            <select id="target-db-type" class="input"></select>
+          </div>
+          <div id="target-sqlite-fields" class="sqlite-fields">
+            <div class="form-group">
+              <label for="target-sqlite-path">Target SQLite Path</label>
+              <input type="text" id="target-sqlite-path" class="input" placeholder="./sample_target.db" />
+            </div>
+          </div>
+          <div id="target-network-fields" class="network-fields hidden">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="target-host">Host</label>
+                <input type="text" id="target-host" class="input" placeholder="localhost" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="target-port">Port</label>
+                <input type="text" id="target-port" class="input" placeholder="3306" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label for="target-user">Username</label>
+                <input type="text" id="target-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="target-password">Password</label>
+                <input type="password" id="target-password" class="input" autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="target-database" id="target-database-label">Database name</label>
+              <input type="text" id="target-database" class="input" />
+            </div>
+          </div>
+          <div id="target-conn-status" class="conn-status hidden"></div>
+        </section>
+
+        <!-- Table selection & batch size -->
+        <section class="conn-card">
+          <div class="conn-card-header">
+            <h3>Select Tables</h3>
+            <span class="table-count-badge" id="selected-tables-count">0/0</span>
+          </div>
+          <div class="table-select-actions">
+            <button type="button" class="link-btn" id="btn-select-all">Select all</button>
+            <button type="button" class="link-btn" id="btn-clear-tables">Clear</button>
+          </div>
+          <div id="tables-checklist" class="tables-checklist">
+            <p class="muted-small">Test source connection to load tables.</p>
+          </div>
+
+          <div class="form-group batch-group">
+            <label for="batch-size">Batch Size</label>
+            <input type="number" id="batch-size" class="input" min="50" max="50000" step="100" value="1000" />
+          </div>
+        </section>
+
+        <!-- Actions -->
+        <div class="actions-stack">
+          <div class="actions-row">
+            <button type="button" class="btn btn-primary flex-1" id="btn-run-migration">Run Migration</button>
+            <button type="button" class="btn btn-secondary flex-1" id="btn-run-validation">Run Validation</button>
+          </div>
+          <button type="button" class="btn btn-warning btn-full" id="btn-retry-failed">Retry Failed</button>
+        </div>
+      </aside>
+
+      <!-- Main Dashboard -->
+      <main class="main-content">
+        <header class="page-header">
+          <div>
+            <h1 id="main-heading">Interactive SQLite Demo</h1>
+            <p class="subtitle" id="main-subtitle">
+              Runs locally inside demo_data/ with sample tables, foreign keys, NULLs, and an intentional error case.
+            </p>
+          </div>
+          <div class="header-actions" id="header-export-actions">
+            <button type="button" class="btn btn-outline hidden" id="btn-reset-demo">
+              Reset demo
+            </button>
+            <a href="/api/report.csv" class="btn btn-outline hidden" id="btn-download-csv-top" download="migration_validation_report.csv">
+              Download CSV
+            </a>
+          </div>
+        </header>
+
+        <!-- Demo Step-by-Step Progress Card -->
+        <section class="card progress-card hidden" id="progress-panel">
+          <div id="demo-stepper" class="demo-stepper hidden">
+            <div class="step-item" data-step="creating">
+              <span class="step-dot">1</span>
+              <span class="step-label">Creating sample data</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="migrating">
+              <span class="step-dot">2</span>
+              <span class="step-label">Migrating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="validating">
+              <span class="step-dot">3</span>
+              <span class="step-label">Validating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="done">
+              <span class="step-dot">4</span>
+              <span class="step-label">Done</span>
+            </div>
+          </div>
+
+          <div class="progress-top">
+            <div>
+              <span class="progress-title" id="progress-title">Initializing migration...</span>
+              <span class="progress-table-pill" id="progress-table-pill"></span>
+            </div>
+            <span class="progress-counter" id="progress-counter">0 / 0 (0%)</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progress-fill" style="width: 0%;"></div>
+          </div>
+          <p class="progress-message" id="progress-message"></p>
+        </section>
+
+        <!-- Global alert / error banner -->
+        <div class="alert alert-error hidden" id="global-alert"></div>
+
+        <!-- Mode 2 coming-soon / notice card (implemented in Mode 2 commit) -->
+        <section class="card empty-state hidden" id="mode2-notice">
+          <h3>Sample Server Database Builder</h3>
+          <p>
+            Mode 2 provisioning controls are coming up next. Use <strong>Change mode</strong> above to try the Demo or Mode 1.
+          </p>
+        </section>
+
+        <!-- Empty state -->
+        <section class="card empty-state hidden" id="empty-state">
+          <h3>Ready to Migrate &amp; Validate</h3>
+          <p>
+            Configure Source &amp; Target connections in the sidebar, click <strong>Test Connection</strong>,
+            and run <strong>Run Migration</strong> or <strong>Run Validation</strong>.
+          </p>
+        </section>
+
+        <!-- Dashboard Content -->
+        <div id="dashboard-content" class="hidden">
+          <!-- 5 Metric Cards -->
+          <section class="metrics-grid">
+            <div class="metric-card">
+              <span class="metric-label">Total Tables</span>
+              <span class="metric-value" id="metric-total">0</span>
+            </div>
+            <div class="metric-card metric-correct">
+              <span class="metric-label">Transferred Correctly</span>
+              <span class="metric-value" id="metric-correct">0</span>
+            </div>
+            <div class="metric-card metric-partial">
+              <span class="metric-label">Partially Transferred</span>
+              <span class="metric-value" id="metric-partial">0</span>
+            </div>
+            <div class="metric-card metric-failed">
+              <span class="metric-label">Failed</span>
+              <span class="metric-value" id="metric-failed">0</span>
+            </div>
+            <div class="metric-card metric-rate">
+              <span class="metric-label">Success %</span>
+              <span class="metric-value" id="metric-success-pct">0%</span>
+            </div>
+          </section>
+
+          <!-- Charts Grid -->
+          <section class="charts-grid">
+            <div class="card chart-card">
+              <h3>Validation Status Breakdown</h3>
+              <div class="chart-wrapper">
+                <canvas id="donut-chart"></canvas>
+              </div>
+            </div>
+            <div class="card chart-card">
+              <h3>Source Rows vs Target Rows per Table</h3>
+              <div class="chart-wrapper">
+                <canvas id="bar-chart"></canvas>
+              </div>
+            </div>
+          </section>
+
+          <!-- Filterable Results Table -->
+          <section class="card results-card">
+            <div class="results-header">
+              <h3>Validation Results</h3>
+              <div class="filters-bar">
+                <div class="status-filters" id="status-filters">
+                  <label class="filter-chip chip-correct">
+                    <input type="checkbox" value="correct" checked />
+                    <span>Correct</span>
+                  </label>
+                  <label class="filter-chip chip-partial">
+                    <input type="checkbox" value="partial" checked />
+                    <span>Partial</span>
+                  </label>
+                  <label class="filter-chip chip-failed">
+                    <input type="checkbox" value="failed" checked />
+                    <span>Failed</span>
+                  </label>
+                </div>
+                <input
+                  type="search"
+                  id="table-search"
+                  class="input search-input"
+                  placeholder="Filter tables..."
+                />
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="results-table" id="results-table">
+                <thead>
+                  <tr>
+                    <th>Table</th>
+                    <th>Status</th>
+                    <th class="num">Source Rows</th>
+                    <th class="num">Target Rows</th>
+                    <th class="num">Cols (Src/Tgt)</th>
+                    <th class="num">Sample Mismatches</th>
+                    <th class="num">Duration (s)</th>
+                    <th>Error / Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="results-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Failed & Partial Table Diagnostics -->
+          <section class="card diagnostics-card hidden" id="diagnostics-section">
+            <h3>Failed &amp; Partial Table Diagnostics</h3>
+            <div id="diagnostics-list" class="diagnostics-list"></div>
+          </section>
+
+          <!-- Export Report -->
+          <section class="card export-card">
+            <h3>Export Report</h3>
+            <div class="export-buttons">
+              <a href="/api/report.csv" class="btn btn-primary" id="btn-download-csv" download="migration_validation_report.csv">
+                Download Report (CSV)
+              </a>
+              <a href="/api/report.json" class="btn btn-outline" id="btn-download-json" download="migration_validation_report.json">
+                Download Report (JSON)
+              </a>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

@@ -31,6 +31,7 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         STATE.generated_at = None
         STATE.last_source = None
         STATE.last_target = None
+        STATE.is_demo = False
 
 
 def test_static_assets_and_defaults() -> None:
@@ -38,7 +39,13 @@ def test_static_assets_and_defaults() -> None:
 
     resp = client.get("/")
     assert resp.status_code == 200
-    assert "Generic Database Migration Validator" in resp.text
+    assert "Choose your setup" in resp.text
+    assert "Try the demo: no database needed" in resp.text
+    assert "Start demo" in resp.text
+    assert "Takes about 30 seconds. Nothing is installed or changed on your computer." in resp.text
+    assert "I have my own database" in resp.text
+    assert "I have a database server but no data" in resp.text
+    assert "Change mode" in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -173,3 +180,68 @@ def test_migrate_validate_retry_results_and_csv(tmp_path: Path) -> None:
     # 7. Unknown job_id returns 404
     missing = client.get("/api/migrate/nonexistent-id")
     assert missing.status_code == 404
+
+
+def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
+    client = TestClient(app)
+
+    start_resp = client.post("/api/demo/start")
+    assert start_resp.status_code == 200
+    job_id = start_resp.json()["job_id"]
+
+    progress: dict = {}
+    for _ in range(80):
+        p_resp = client.get(f"/api/migrate/{job_id}")
+        assert p_resp.status_code == 200
+        progress = p_resp.json()
+        if progress["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert progress["status"] == "completed"
+    assert progress["demo_step"] == "done"
+    assert (tmp_path / "demo_data" / "demo_source.db").exists()
+    assert (tmp_path / "demo_data" / "demo_target.db").exists()
+
+    results = client.get("/api/results").json()
+    assert results["has_results"] is True
+    assert results["is_demo"] is True
+
+    summary = results["summary"]
+    assert 8 <= summary["total_tables"] <= 10
+    assert summary["transferred_correctly"] >= 1
+    assert summary["partially_transferred"] >= 1
+    assert summary["failed"] >= 1
+
+    total_src_rows = sum(r["source_rows"] for r in results["results"])
+    assert 1000 <= total_src_rows <= 10000
+
+    failed_rows = [r for r in results["results"] if r["status_category"] == "failed"]
+    assert failed_rows
+    assert (
+        failed_rows[0]["demo_note"]
+        == "This table was made to fail on purpose so you can see how errors are reported."
+    )
+
+    # Reset demo deletes and recreates demo_data/ files
+    marker = tmp_path / "demo_data" / "demo_target.db"
+    old_mtime = marker.stat().st_mtime_ns
+    time.sleep(0.02)
+
+    reset_resp = client.post("/api/demo/reset")
+    assert reset_resp.status_code == 200
+    reset_job_id = reset_resp.json()["job_id"]
+
+    reset_progress: dict = {}
+    for _ in range(80):
+        rp_resp = client.get(f"/api/migrate/{reset_job_id}")
+        assert rp_resp.status_code == 200
+        reset_progress = rp_resp.json()
+        if reset_progress["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert reset_progress["status"] == "completed"
+    assert marker.exists()
+    assert marker.stat().st_mtime_ns != old_mtime
+

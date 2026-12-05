@@ -34,6 +34,12 @@ from validate import (  # noqa: E402
     MigrationValidator,
     TableValidationResult,
 )
+from web.sample_data import (  # noqa: E402
+    DEMO_DIR_NAME,
+    DEMO_FAILED_EXPLANATION,
+    create_demo_databases,
+    reset_demo_directory,
+)
 
 load_dotenv()
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -129,6 +135,7 @@ class _AppState:
         self.generated_at: str | None = None
         self.last_source: ConnectionConfig | None = None
         self.last_target: ConnectionConfig | None = None
+        self.is_demo: bool = False
 
 
 STATE = _AppState()
@@ -193,6 +200,7 @@ def _build_results_payload(
     val_results: list[TableValidationResult],
     mig_results: list[TableMigrationResult],
     generated_at: str | None,
+    is_demo: bool = False,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -205,14 +213,19 @@ def _build_results_payload(
     for r in val_results:
         m = mig_map.get(r.table_name)
         item = r.to_dict()
-        item["status_category"] = _status_category(r.status)
+        cat = _status_category(r.status)
+        item["status_category"] = cat
         item["duration_seconds"] = m.duration_seconds if m else None
         item["migration_status"] = m.status if m else None
         item["error_notes"] = r.error_message or (m.error_message if m else "")
+        item["demo_note"] = (
+            DEMO_FAILED_EXPLANATION if (is_demo and cat == "failed") else ""
+        )
         rows.append(item)
 
     return {
         "has_results": total_tables > 0,
+        "is_demo": is_demo,
         "generated_at": generated_at,
         "summary": {
             "total_tables": total_tables,
@@ -316,6 +329,7 @@ def _run_migration_job(
                 STATE.migration_results = mig_results
                 STATE.validation_results = val_results
             STATE.generated_at = now_iso
+            STATE.is_demo = False
 
         _update_job(
             job_id,
@@ -374,6 +388,133 @@ def _start_migration_job(
         "job_id": job_id,
         "status": "running",
         "retry_failed_only": retry_failed_only,
+    }
+
+
+def _run_demo_job(job_id: str) -> None:
+    """Run Mode 3 end-to-end demo: create demo_data -> migrate -> validate -> done."""
+    demo_dir = Path(DEMO_DIR_NAME)
+    try:
+        _update_job(
+            job_id,
+            status="running",
+            demo_step="creating",
+            current_state="CREATING",
+            percent=10,
+            message="Creating sample data in demo_data/...",
+        )
+        src_cfg, tgt_cfg, tables = create_demo_databases(demo_dir)
+
+        with STATE.lock:
+            STATE.last_source = src_cfg
+            STATE.last_target = tgt_cfg
+
+        total = len(tables)
+        _update_job(
+            job_id,
+            demo_step="migrating",
+            current_state="MIGRATING",
+            total_tables=total,
+            tables_done=0,
+            percent=20,
+            message=f"Migrating {total} sample tables...",
+        )
+
+        def _on_demo_progress(done: int, tot: int, tbl: str, state: str) -> None:
+            pct = 20 + int((done / max(tot, 1)) * 60)
+            _update_job(
+                job_id,
+                demo_step="migrating",
+                tables_done=done,
+                total_tables=tot,
+                current_table=tbl,
+                current_state=state,
+                percent=pct,
+                message=f"Migrating: {tbl} ({done}/{tot})",
+            )
+
+        with get_adapter(src_cfg) as src, get_adapter(tgt_cfg) as tgt:
+            engine = MigrationEngine(
+                src,
+                tgt,
+                batch_size=500,
+                results_path=demo_dir / "demo_migration_results.json",
+            )
+            mig_results = engine.migrate(progress_callback=_on_demo_progress)
+
+            _update_job(
+                job_id,
+                status="validating",
+                demo_step="validating",
+                current_state="VALIDATING",
+                percent=85,
+                message="Validating migrated tables...",
+            )
+
+            validator = MigrationValidator(src, tgt)
+            val_results = validator.validate_all()
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with STATE.lock:
+            STATE.migration_results = mig_results
+            STATE.validation_results = val_results
+            STATE.generated_at = now_iso
+            STATE.is_demo = True
+
+        _update_job(
+            job_id,
+            status="completed",
+            demo_step="done",
+            current_state="DONE",
+            percent=100,
+            message="Done! Demo migration & validation complete.",
+            finished_at=now_iso,
+        )
+    except Exception as exc:
+        logger.exception("Demo job %s failed", job_id)
+        _update_job(
+            job_id,
+            status="failed",
+            demo_step="error",
+            current_state="ERROR",
+            error=str(exc),
+            message=f"Demo failed: {exc}",
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+
+def _start_demo_job(background_tasks: BackgroundTasks, reset: bool = False) -> dict[str, Any]:
+    if reset:
+        reset_demo_directory(Path(DEMO_DIR_NAME))
+        with STATE.lock:
+            STATE.migration_results = []
+            STATE.validation_results = []
+            STATE.generated_at = None
+
+    job_id = str(uuid.uuid4())
+    with STATE.lock:
+        STATE.jobs[job_id] = {
+            "job_id": job_id,
+            "status": "running",
+            "is_demo": True,
+            "demo_step": "creating",
+            "tables_done": 0,
+            "total_tables": 0,
+            "current_table": "",
+            "current_state": "CREATING",
+            "percent": 5,
+            "message": "Creating sample data...",
+            "error": None,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+        }
+
+    background_tasks.add_task(_run_demo_job, job_id)
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "demo_step": "creating",
+        "reset": reset,
     }
 
 
@@ -486,9 +627,23 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
     with STATE.lock:
         STATE.validation_results = val_results
         STATE.generated_at = now_iso
+        STATE.is_demo = False
         mig_results = list(STATE.migration_results)
+        is_demo = STATE.is_demo
 
-    return _build_results_payload(val_results, mig_results, now_iso)
+    return _build_results_payload(val_results, mig_results, now_iso, is_demo=is_demo)
+
+
+@app.post("/api/demo/start")
+def start_demo(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    """Run Mode 3 one-click demo: seed demo_data/, migrate, and validate."""
+    return _start_demo_job(background_tasks, reset=False)
+
+
+@app.post("/api/demo/reset")
+def reset_demo(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    """Delete and recreate demo_data/ files, then re-run the demo."""
+    return _start_demo_job(background_tasks, reset=True)
 
 
 @app.post("/api/retry-failed")
@@ -506,8 +661,9 @@ def get_results() -> dict[str, Any]:
         val_results = list(STATE.validation_results)
         mig_results = list(STATE.migration_results)
         generated_at = STATE.generated_at
+        is_demo = STATE.is_demo
 
-    return _build_results_payload(val_results, mig_results, generated_at)
+    return _build_results_payload(val_results, mig_results, generated_at, is_demo=is_demo)
 
 
 @app.get("/api/report.csv")
@@ -518,8 +674,9 @@ def download_report_csv(
     with STATE.lock:
         val_results = list(STATE.validation_results)
         mig_results = list(STATE.migration_results)
+        is_demo = STATE.is_demo
 
-    payload = _build_results_payload(val_results, mig_results, None)
+    payload = _build_results_payload(val_results, mig_results, None, is_demo=is_demo)
     rows = payload["results"]
     if status:
         allowed = set(status)
