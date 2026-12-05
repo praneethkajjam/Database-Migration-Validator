@@ -5,6 +5,7 @@
 
   const state = {
     mode: null, // null (landing) | "demo" | "mode1" | "mode2"
+    supportedDatabases: ["sqlite", "mysql", "postgres", "mssql", "oracle"],
     defaultPorts: {
       mysql: 3306,
       postgres: 5432,
@@ -35,6 +36,8 @@
 
     mainHeading: document.getElementById("main-heading"),
     mainSubtitle: document.getElementById("main-subtitle"),
+
+    // Mode 2 elements
     mode2Panel: document.getElementById("mode2-panel"),
     mode2DbType: document.getElementById("mode2-db-type"),
     mode2SqliteFields: document.getElementById("mode2-sqlite-fields"),
@@ -47,20 +50,42 @@
     mode2AdminDb: document.getElementById("mode2-admin-db"),
     mode2AdminDbLabel: document.getElementById("mode2-admin-db-label"),
     mode2ServerStatus: document.getElementById("mode2-server-status"),
-    mode2NewDbName: document.getElementById("mode2-new-db-name"),
-    mode2CreateStatus: document.getElementById("mode2-create-status"),
-    mode2CreatedList: document.getElementById("mode2-created-list"),
     btnTestMode2Server: document.getElementById("btn-test-mode2-server"),
-    btnCreateSampleDb: document.getElementById("btn-create-sample-db"),
+
+    mode2DiffTargetToggle: document.getElementById("mode2-diff-target-toggle"),
+    mode2TargetServerBox: document.getElementById("mode2-target-server-box"),
+    mode2TgtDbType: document.getElementById("mode2-tgt-db-type"),
+    mode2TgtSqliteFields: document.getElementById("mode2-tgt-sqlite-fields"),
+    mode2TgtNetworkFields: document.getElementById("mode2-tgt-network-fields"),
+    mode2TgtSqliteDir: document.getElementById("mode2-tgt-sqlite-dir"),
+    mode2TgtHost: document.getElementById("mode2-tgt-host"),
+    mode2TgtPort: document.getElementById("mode2-tgt-port"),
+    mode2TgtUser: document.getElementById("mode2-tgt-user"),
+    mode2TgtPassword: document.getElementById("mode2-tgt-password"),
+    mode2TgtAdminDb: document.getElementById("mode2-tgt-admin-db"),
+    mode2TgtAdminDbLabel: document.getElementById("mode2-tgt-admin-db-label"),
+    mode2TgtServerStatus: document.getElementById("mode2-tgt-server-status"),
+    btnTestMode2TargetServer: document.getElementById("btn-test-mode2-target-server"),
+
+    mode2SourceDbName: document.getElementById("mode2-source-db-name"),
+    mode2TargetDbName: document.getElementById("mode2-target-db-name"),
+    btnCreateSampleSource: document.getElementById("btn-create-sample-source"),
+    btnCreateEmptyTarget: document.getElementById("btn-create-empty-target"),
+    mode2CreateStatus: document.getElementById("mode2-create-status"),
+    mode2TestDbsPanel: document.getElementById("mode2-test-dbs-panel"),
+    mode2TestDbsList: document.getElementById("mode2-test-dbs-list"),
+    btnRefreshTestDbs: document.getElementById("btn-refresh-test-dbs"),
     btnCleanupDemos: document.getElementById("btn-cleanup-demos"),
     btnCleanupDemosInline: document.getElementById("btn-cleanup-demos-inline"),
 
+    // Modal
     confirmModal: document.getElementById("confirm-modal"),
     confirmModalTitle: document.getElementById("confirm-modal-title"),
     confirmModalBody: document.getElementById("confirm-modal-body"),
     btnConfirmCancel: document.getElementById("btn-confirm-cancel"),
     btnConfirmOk: document.getElementById("btn-confirm-ok"),
 
+    // Mode 1 / Sidebar DB inputs
     sourceDbType: document.getElementById("source-db-type"),
     sourceSqliteFields: document.getElementById("source-sqlite-fields"),
     sourceNetworkFields: document.getElementById("source-network-fields"),
@@ -121,6 +146,19 @@
     resultsTbody: document.getElementById("results-tbody"),
     diagnosticsSection: document.getElementById("diagnostics-section"),
     diagnosticsList: document.getElementById("diagnostics-list"),
+
+    // Check it manually panel
+    manualCheckPanel: document.getElementById("manual-check-panel"),
+    manualSrcDetails: document.getElementById("manual-src-details"),
+    manualTgtDetails: document.getElementById("manual-tgt-details"),
+    manualSrcInstructions: document.getElementById("manual-src-instructions"),
+    manualTgtInstructions: document.getElementById("manual-tgt-instructions"),
+    manualSrcSql: document.getElementById("manual-src-sql"),
+    manualTgtSql: document.getElementById("manual-tgt-sql"),
+    btnCopySrcSql: document.getElementById("btn-copy-src-sql"),
+    btnCopyTgtSql: document.getElementById("btn-copy-tgt-sql"),
+    btnDownloadVerifySql: document.getElementById("btn-download-verify-sql"),
+    btnDownloadSampleSql: document.getElementById("btn-download-sample-sql"),
   };
 
   function escapeHtml(value) {
@@ -143,6 +181,77 @@
     els.globalAlert.classList.remove("hidden");
   }
 
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function populateSelectWithPlaceholder(selectEl, dbs) {
+    selectEl.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select database type";
+    selectEl.appendChild(placeholder);
+
+    dbs.forEach((db) => {
+      const opt = document.createElement("option");
+      opt.value = db;
+      opt.textContent = db;
+      selectEl.appendChild(opt);
+    });
+    selectEl.value = "";
+  }
+
+  function isConnectionReady(prefix) {
+    const isSource = prefix === "source";
+    const dbType = (isSource ? els.sourceDbType : els.targetDbType).value;
+    if (!dbType) return false;
+    if (dbType === "sqlite") {
+      const pathVal = (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value.trim();
+      return pathVal.length > 0;
+    }
+    const hostVal = (isSource ? els.sourceHost : els.targetHost).value.trim();
+    const portVal = (isSource ? els.sourcePort : els.targetPort).value.trim();
+    const userVal = (isSource ? els.sourceUser : els.targetUser).value.trim();
+    const dbVal = (isSource ? els.sourceDatabase : els.targetDatabase).value.trim();
+    return (
+      hostVal.length > 0 &&
+      /^\d+$/.test(portVal) &&
+      userVal.length > 0 &&
+      dbVal.length > 0
+    );
+  }
+
+  function updateTestButtonState(prefix) {
+    const btn = prefix === "source" ? els.btnTestSource : els.btnTestTarget;
+    if (!btn) return;
+    btn.disabled = state.busy || !isConnectionReady(prefix);
+  }
+
+  function isMode2ServerReady(which) {
+    const isPrimary = which === "primary";
+    const dbType = (isPrimary ? els.mode2DbType : els.mode2TgtDbType).value;
+    if (!dbType) return false;
+    if (dbType === "sqlite") return true;
+    const hostVal = (isPrimary ? els.mode2Host : els.mode2TgtHost).value.trim();
+    const portVal = (isPrimary ? els.mode2Port : els.mode2TgtPort).value.trim();
+    const userVal = (isPrimary ? els.mode2User : els.mode2TgtUser).value.trim();
+    return hostVal.length > 0 && /^\d+$/.test(portVal) && userVal.length > 0;
+  }
+
+  function updateMode2Buttons() {
+    const primaryReady = isMode2ServerReady("primary");
+    const targetReady = els.mode2DiffTargetToggle.checked
+      ? isMode2ServerReady("target")
+      : primaryReady;
+    els.btnTestMode2Server.disabled = state.busy || !primaryReady;
+    els.btnTestMode2TargetServer.disabled = state.busy || !isMode2ServerReady("target");
+    els.btnCreateSampleSource.disabled = state.busy || !primaryReady;
+    els.btnCreateEmptyTarget.disabled = state.busy || !targetReady;
+  }
+
   function setBusy(isBusy) {
     state.busy = isBusy;
     const controls = [
@@ -152,19 +261,61 @@
       els.btnRunMigration,
       els.btnRunValidation,
       els.btnRetryFailed,
-      els.btnTestSource,
-      els.btnTestTarget,
     ];
     controls.forEach((btn) => {
       if (btn) btn.disabled = isBusy;
     });
+    updateTestButtonState("source");
+    updateTestButtonState("target");
+    updateMode2Buttons();
   }
 
-  function stopPolling() {
-    if (state.pollTimer) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-    }
+  function resetSidebarForms() {
+    ["source", "target"].forEach((prefix) => {
+      const isSource = prefix === "source";
+      (isSource ? els.sourceDbType : els.targetDbType).value = "";
+      (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value = "";
+      (isSource ? els.sourceHost : els.targetHost).value = "";
+      (isSource ? els.sourcePort : els.targetPort).value = "";
+      (isSource ? els.sourceUser : els.targetUser).value = "";
+      (isSource ? els.sourcePassword : els.targetPassword).value = "";
+      (isSource ? els.sourceDatabase : els.targetDatabase).value = "";
+      (isSource ? els.sourceSqliteFields : els.targetSqliteFields).classList.add("hidden");
+      (isSource ? els.sourceNetworkFields : els.targetNetworkFields).classList.add("hidden");
+      (isSource ? els.sourceConnStatus : els.targetConnStatus).classList.add("hidden");
+    });
+    renderTablesChecklist([]);
+    updateTestButtonState("source");
+    updateTestButtonState("target");
+  }
+
+  function resetMode2Forms() {
+    els.mode2DbType.value = "";
+    els.mode2SqliteDir.value = "";
+    els.mode2Host.value = "";
+    els.mode2Port.value = "";
+    els.mode2User.value = "";
+    els.mode2Password.value = "";
+    els.mode2AdminDb.value = "";
+    els.mode2SqliteFields.classList.add("hidden");
+    els.mode2NetworkFields.classList.add("hidden");
+    els.mode2ServerStatus.classList.add("hidden");
+
+    els.mode2DiffTargetToggle.checked = false;
+    els.mode2TargetServerBox.classList.add("hidden");
+    els.mode2TgtDbType.value = "";
+    els.mode2TgtSqliteDir.value = "";
+    els.mode2TgtHost.value = "";
+    els.mode2TgtPort.value = "";
+    els.mode2TgtUser.value = "";
+    els.mode2TgtPassword.value = "";
+    els.mode2TgtAdminDb.value = "";
+    els.mode2TgtSqliteFields.classList.add("hidden");
+    els.mode2TgtNetworkFields.classList.add("hidden");
+    els.mode2TgtServerStatus.classList.add("hidden");
+
+    els.mode2CreateStatus.classList.add("hidden");
+    updateMode2Buttons();
   }
 
   function switchToLanding(event) {
@@ -178,6 +329,7 @@
   }
 
   function enterMode(mode) {
+    const prevMode = state.mode;
     stopPolling();
     showGlobalAlert("");
     state.mode = mode;
@@ -210,6 +362,9 @@
       els.mainHeading.textContent = "Generic Database Migration Validator";
       els.mainSubtitle.textContent =
         "Connect your source and target databases, select tables, migrate, and verify integrity.";
+      if (prevMode !== "mode1") {
+        resetSidebarForms();
+      }
       if (
         !state.latestPayload ||
         !state.latestPayload.has_results ||
@@ -228,11 +383,14 @@
       els.btnResetDemo.classList.add("hidden");
       els.btnResetDemoTop.classList.add("hidden");
       els.demoStepper.classList.add("hidden");
-      els.mainHeading.textContent = "Create Sample Database on Your Server";
+      els.mainHeading.textContent = "Create Sample Databases on Your Server";
       els.mainSubtitle.textContent =
-        "Log into your database server, create a fresh sample database, then select a target and run migration.";
+        "Log into your database server, create both sample source and empty target databases, then run migration and validation.";
       els.mode2Panel.classList.remove("hidden");
       els.emptyState.classList.add("hidden");
+      if (prevMode !== "mode2") {
+        resetSidebarForms();
+      }
       if (
         !state.latestPayload ||
         !state.latestPayload.has_results ||
@@ -273,7 +431,10 @@
     const portInput = prefix === "source" ? els.sourcePort : els.targetPort;
     const dbLabel = prefix === "source" ? els.sourceDatabaseLabel : els.targetDatabaseLabel;
 
-    if (dbType === "sqlite") {
+    if (!dbType) {
+      sqliteBox.classList.add("hidden");
+      netBox.classList.add("hidden");
+    } else if (dbType === "sqlite") {
       sqliteBox.classList.remove("hidden");
       netBox.classList.add("hidden");
     } else {
@@ -287,6 +448,7 @@
         portInput.value = defaultPort ? String(defaultPort) : "";
       }
     }
+
     const statusBox = prefix === "source" ? els.sourceConnStatus : els.targetConnStatus;
     if (statusBox) {
       statusBox.classList.add("hidden");
@@ -294,6 +456,7 @@
     if (prefix === "source") {
       renderTablesChecklist([]);
     }
+    updateTestButtonState(prefix);
   }
 
   function readConnectionConfig(prefix) {
@@ -310,7 +473,7 @@
     return {
       role: prefix,
       db_type: dbType,
-      host: (isSource ? els.sourceHost : els.targetHost).value.trim() || "localhost",
+      host: (isSource ? els.sourceHost : els.targetHost).value.trim(),
       port: /^\d+$/.test(portVal) ? Number(portVal) : null,
       user: (isSource ? els.sourceUser : els.targetUser).value,
       password: (isSource ? els.sourcePassword : els.targetPassword).value,
@@ -318,25 +481,24 @@
     };
   }
 
-  function applyConnectionDefaults(prefix, cfg) {
-    if (!cfg) return;
+  function applyConnectionToSidebar(prefix, cfg) {
+    if (!cfg || !cfg.db_type) return;
     const isSource = prefix === "source";
     const dbSelect = isSource ? els.sourceDbType : els.targetDbType;
-    if (cfg.db_type) {
-      dbSelect.value = cfg.db_type;
-    }
+    dbSelect.value = cfg.db_type;
+    toggleDialectFields(prefix);
+
     if (cfg.db_type === "sqlite") {
-      (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value =
-        cfg.database || (isSource ? "./sample_source.db" : "./sample_target.db");
+      (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value = cfg.database || "";
     } else {
-      (isSource ? els.sourceHost : els.targetHost).value = cfg.host || "localhost";
+      (isSource ? els.sourceHost : els.targetHost).value = cfg.host || "";
       (isSource ? els.sourcePort : els.targetPort).value =
         cfg.port !== null && cfg.port !== undefined ? String(cfg.port) : "";
       (isSource ? els.sourceUser : els.targetUser).value = cfg.user || "";
       (isSource ? els.sourcePassword : els.targetPassword).value = cfg.password || "";
       (isSource ? els.sourceDatabase : els.targetDatabase).value = cfg.database || "";
     }
-    toggleDialectFields(prefix);
+    updateTestButtonState(prefix);
   }
 
   function renderTablesChecklist(tables) {
@@ -455,6 +617,9 @@
             showGlobalAlert(job.error);
           }
           await fetchLatestResults();
+          if (state.mode === "mode2") {
+            await refreshDemoDatabasesList();
+          }
         }
       } catch (err) {
         stopPolling();
@@ -481,7 +646,9 @@
       total_tables: 0,
       current_table: "",
       percent: 5,
-      message: reset ? "Resetting demo_data/ and creating fresh sample data..." : "Creating sample data in demo_data/...",
+      message: reset
+        ? "Resetting demo_data/ and creating fresh sample data..."
+        : "Creating sample data in demo_data/...",
     });
 
     try {
@@ -500,6 +667,10 @@
 
   async function startMigrationJob(retryOnly) {
     showGlobalAlert("");
+    if (!isConnectionReady("source") || !isConnectionReady("target")) {
+      showGlobalAlert("Please fill in required Source and Target connection details first.");
+      return;
+    }
     const selectedTables = getSelectedTables();
     if (!retryOnly && state.availableTables.length > 0 && !selectedTables) {
       showGlobalAlert("Please select at least one table to migrate.");
@@ -541,6 +712,10 @@
 
   async function runValidation() {
     showGlobalAlert("");
+    if (!isConnectionReady("source") || !isConnectionReady("target")) {
+      showGlobalAlert("Please fill in required Source and Target connection details first.");
+      return;
+    }
     const selectedTables = getSelectedTables();
     if (state.availableTables.length > 0 && !selectedTables) {
       showGlobalAlert("Please select at least one table to validate.");
@@ -563,7 +738,7 @@
         body: JSON.stringify({
           source: readConnectionConfig("source"),
           target: readConnectionConfig("target"),
-          selected_tables: getSelectedTables(),
+          selected_tables: selectedTables,
         }),
       });
       const data = await res.json();
@@ -606,6 +781,7 @@
       }
       els.dashboardContent.classList.add("hidden");
       els.btnDownloadCsvTop.classList.add("hidden");
+      els.manualCheckPanel.classList.add("hidden");
       return;
     }
 
@@ -623,6 +799,54 @@
     renderCharts(payload);
     renderResultsTable();
     renderDiagnostics(payload.results || []);
+    renderManualCheck(payload.manual_check);
+  }
+
+  function renderManualDetailsHtml(info) {
+    if (!info) return "";
+    const parts = [
+      `<div><strong>DB Type:</strong> ${escapeHtml(info.db_type)}</div>`,
+      `<div><strong>Database:</strong> <code>${escapeHtml(info.database)}</code></div>`,
+    ];
+    if (info.resolved_path) {
+      parts.push(`<div><strong>File Path:</strong> <code>${escapeHtml(info.resolved_path)}</code></div>`);
+    } else if (info.host) {
+      const portSuffix = info.port ? `:${info.port}` : "";
+      parts.push(`<div><strong>Server:</strong> <code>${escapeHtml(info.host)}${escapeHtml(portSuffix)}</code></div>`);
+    }
+    return parts.join("");
+  }
+
+  function renderManualCheck(manualCheck) {
+    if (!manualCheck) {
+      els.manualCheckPanel.classList.add("hidden");
+      return;
+    }
+    els.manualCheckPanel.classList.remove("hidden");
+    els.manualSrcDetails.innerHTML = renderManualDetailsHtml(manualCheck.source);
+    els.manualTgtDetails.innerHTML = renderManualDetailsHtml(manualCheck.target);
+    els.manualSrcInstructions.textContent = manualCheck.source_instructions || "";
+    els.manualTgtInstructions.textContent = manualCheck.target_instructions || "";
+    els.manualSrcSql.textContent = manualCheck.source_sql || "";
+    els.manualTgtSql.textContent = manualCheck.target_sql || "";
+
+    const srcDialect = manualCheck.source?.db_type || "sqlite";
+    els.btnDownloadSampleSql.href = `/api/sample-data.sql?dialect=${encodeURIComponent(srcDialect)}`;
+  }
+
+  async function copySqlBlock(preEl, btnEl) {
+    const text = preEl.textContent || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = btnEl.textContent;
+      btnEl.textContent = "Copied!";
+      setTimeout(() => {
+        btnEl.textContent = prev;
+      }, 1500);
+    } catch {
+      showGlobalAlert("Clipboard permission unavailable; select and copy the SQL text directly.");
+    }
   }
 
   function renderCharts(payload) {
@@ -850,55 +1074,112 @@
     });
   }
 
-  function toggleMode2Fields() {
-    const dbType = els.mode2DbType.value;
-    if (dbType === "sqlite") {
-      els.mode2SqliteFields.classList.remove("hidden");
-      els.mode2NetworkFields.classList.add("hidden");
-      els.mode2NewDbName.value = "./migration_demo_source.db";
+  function toggleMode2ServerFields(which) {
+    const isPrimary = which === "primary";
+    const dbType = (isPrimary ? els.mode2DbType : els.mode2TgtDbType).value;
+    const sqliteBox = isPrimary ? els.mode2SqliteFields : els.mode2TgtSqliteFields;
+    const netBox = isPrimary ? els.mode2NetworkFields : els.mode2TgtNetworkFields;
+    const portInput = isPrimary ? els.mode2Port : els.mode2TgtPort;
+    const adminLabel = isPrimary ? els.mode2AdminDbLabel : els.mode2TgtAdminDbLabel;
+    const statusBox = isPrimary ? els.mode2ServerStatus : els.mode2TgtServerStatus;
+
+    if (!dbType) {
+      sqliteBox.classList.add("hidden");
+      netBox.classList.add("hidden");
+    } else if (dbType === "sqlite") {
+      sqliteBox.classList.remove("hidden");
+      netBox.classList.add("hidden");
     } else {
-      els.mode2SqliteFields.classList.add("hidden");
-      els.mode2NetworkFields.classList.remove("hidden");
-      els.mode2AdminDbLabel.textContent =
+      sqliteBox.classList.add("hidden");
+      netBox.classList.remove("hidden");
+      adminLabel.textContent =
         dbType === "oracle" ? "Service name" : "Admin database (optional)";
-      if (els.mode2NewDbName.value.endsWith(".db")) {
-        els.mode2NewDbName.value = "migration_demo_source";
-      }
       const defaultPort = state.defaultPorts[dbType];
-      const currentPort = els.mode2Port.value.trim();
+      const currentPort = portInput.value.trim();
       const knownDefaultPorts = Object.values(state.defaultPorts).map(String);
       if (!currentPort || knownDefaultPorts.includes(currentPort)) {
-        els.mode2Port.value = defaultPort ? String(defaultPort) : "";
+        portInput.value = defaultPort ? String(defaultPort) : "";
       }
     }
-    els.mode2ServerStatus.classList.add("hidden");
+    statusBox.classList.add("hidden");
+    updateMode2Buttons();
   }
 
-  function readMode2ServerConfig() {
-    const dbType = els.mode2DbType.value;
+  function readMode2ServerConfig(which) {
+    const isPrimary = which === "primary";
+    const dbType = (isPrimary ? els.mode2DbType : els.mode2TgtDbType).value;
     if (dbType === "sqlite") {
       return {
         role: "server",
         db_type: "sqlite",
-        database: els.mode2SqliteDir.value.trim() || "./migration_demo_source.db",
+        database: (isPrimary ? els.mode2SqliteDir : els.mode2TgtSqliteDir).value.trim(),
       };
     }
-    const portVal = els.mode2Port.value.trim();
+    const portVal = (isPrimary ? els.mode2Port : els.mode2TgtPort).value.trim();
     return {
       role: "server",
       db_type: dbType,
-      host: els.mode2Host.value.trim() || "localhost",
+      host: (isPrimary ? els.mode2Host : els.mode2TgtHost).value.trim(),
       port: /^\d+$/.test(portVal) ? Number(portVal) : null,
-      user: els.mode2User.value,
-      password: els.mode2Password.value,
-      database: els.mode2AdminDb.value.trim(),
+      user: (isPrimary ? els.mode2User : els.mode2TgtUser).value,
+      password: (isPrimary ? els.mode2Password : els.mode2TgtPassword).value,
+      database: (isPrimary ? els.mode2AdminDb : els.mode2TgtAdminDb).value.trim(),
     };
+  }
+
+  function resolveMode2DbName(dbType, rawName, folderInput) {
+    const name = rawName.trim();
+    if (dbType !== "sqlite") return name;
+    const folder = (folderInput || "").trim();
+    if (!folder || name.includes("/") || name.includes("\\")) {
+      return name;
+    }
+    const sep = folder.endsWith("/") || folder.endsWith("\\") ? "" : "/";
+    return `${folder}${sep}${name}`;
   }
 
   function showMode2Box(box, ok, message) {
     box.textContent = message;
     box.classList.remove("hidden", "ok", "err");
     box.classList.add(ok ? "ok" : "err");
+  }
+
+  function renderTestDatabasesPanel(databases) {
+    els.mode2TestDbsList.innerHTML = "";
+    if (!databases || !databases.length) {
+      els.mode2TestDbsPanel.classList.add("hidden");
+      return;
+    }
+    els.mode2TestDbsPanel.classList.remove("hidden");
+
+    databases.forEach((db) => {
+      const card = document.createElement("div");
+      card.className = "test-db-card";
+      const roleLabel = db.role === "target" ? "Target" : "Source";
+      const tableChips =
+        db.tables && db.tables.length
+          ? db.tables
+              .map(
+                (t) =>
+                  `<span class="test-db-tbl-chip">${escapeHtml(t.table_name)} (${escapeHtml(
+                    t.row_count ?? "?"
+                  )})</span>`
+              )
+              .join("")
+          : '<span class="muted-small">0 tables (empty)</span>';
+
+      card.innerHTML = `
+        <div class="test-db-card-head">
+          <strong>${escapeHtml(db.database)}</strong>
+          <span class="mode-pill">${escapeHtml(roleLabel)} · ${escapeHtml(db.db_type)}</span>
+        </div>
+        <div class="test-db-meta">
+          Server: <code>${escapeHtml(db.server)}</code> · ${escapeHtml(db.table_count)} table(s), ${escapeHtml(db.total_rows)} row(s)
+        </div>
+        <div class="test-db-tables">${tableChips}</div>
+      `;
+      els.mode2TestDbsList.appendChild(card);
+    });
   }
 
   async function refreshDemoDatabasesList() {
@@ -914,47 +1195,58 @@
       if (count > 0 && state.mode === "mode2") {
         els.btnCleanupDemos.classList.remove("hidden");
         els.btnCleanupDemosInline.classList.remove("hidden");
-        const names = (data.databases || []).map((d) => `${d.db_type}:${d.database}`).join(", ");
-        els.mode2CreatedList.textContent = `App-created demo databases in this session: ${names}`;
-        els.mode2CreatedList.classList.remove("hidden");
+        renderTestDatabasesPanel(data.databases || []);
       } else {
         els.btnCleanupDemos.classList.add("hidden");
         els.btnCleanupDemosInline.classList.add("hidden");
-        els.mode2CreatedList.classList.add("hidden");
+        els.mode2TestDbsPanel.classList.add("hidden");
       }
     } catch {
       // ignore non-fatal list refresh errors
     }
   }
 
-  async function testMode2ServerConnection() {
-    const cfg = readMode2ServerConfig();
+  async function testMode2ServerConnection(which) {
+    const cfg = readMode2ServerConfig(which);
+    const statusBox = which === "primary" ? els.mode2ServerStatus : els.mode2TgtServerStatus;
     const res = await fetch("/api/test-connection", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(cfg),
     });
     const data = await res.json();
-    showMode2Box(els.mode2ServerStatus, Boolean(data.ok), data.message || "Unknown response");
+    showMode2Box(statusBox, Boolean(data.ok), data.message || "Unknown response");
   }
 
-  async function createSampleDatabaseFlow() {
+  async function createMode2DatabaseFlow(role) {
     showGlobalAlert("");
-    const serverCfg = readMode2ServerConfig();
-    const dbName = els.mode2NewDbName.value.trim() || "migration_demo_source";
+    const useDiffTarget = role === "target" && els.mode2DiffTargetToggle.checked;
+    const which = useDiffTarget ? "target" : "primary";
+    const serverCfg = readMode2ServerConfig(which);
+    const folderVal = (which === "primary" ? els.mode2SqliteDir : els.mode2TgtSqliteDir).value;
+    const rawName =
+      role === "source"
+        ? els.mode2SourceDbName.value || "migration_demo_source"
+        : els.mode2TargetDbName.value || "migration_demo_target";
+    const dbName = resolveMode2DbName(serverCfg.db_type, rawName, folderVal);
+
+    const actionText =
+      role === "source"
+        ? `Create a NEW sample source database "${dbName}" on ${serverCfg.db_type} and seed it with test tables?`
+        : `Create a NEW empty target database "${dbName}" on ${serverCfg.db_type}?`;
 
     const confirmed = await openConfirmModal(
-      "Create sample database",
-      `Create a new sample database named "${dbName}" on ${serverCfg.db_type}? Existing databases will not be modified.`,
+      role === "source" ? "Create sample source database" : "Create empty target database",
+      `${actionText} Existing databases will not be modified.`,
       "Create database"
     );
     if (!confirmed) return;
 
-    await submitCreateSampleDb(serverCfg, dbName, false);
+    await submitCreateMode2Db(role, serverCfg, dbName, false);
   }
 
-  async function submitCreateSampleDb(serverCfg, dbName, replaceExisting) {
-    els.btnCreateSampleDb.disabled = true;
+  async function submitCreateMode2Db(role, serverCfg, dbName, replaceExisting) {
+    setBusy(true);
     try {
       const res = await fetch("/api/mode2/create-sample-db", {
         method: "POST",
@@ -962,52 +1254,58 @@
         body: JSON.stringify({
           server: serverCfg,
           database_name: dbName,
+          role,
+          seed_data: role === "source",
           replace_existing: replaceExisting,
         }),
       });
       const data = await res.json();
 
       if (!data.ok && data.requires_confirmation && !replaceExisting) {
+        setBusy(false);
         const replaceConfirmed = await openConfirmModal(
           "Database already exists",
           data.message || `Database "${dbName}" already exists. Replace it?`,
           "Replace database"
         );
         if (replaceConfirmed) {
-          await submitCreateSampleDb(serverCfg, dbName, true);
+          await submitCreateMode2Db(role, serverCfg, dbName, true);
         }
         return;
       }
 
       if (!data.ok) {
-        showMode2Box(els.mode2CreateStatus, false, data.message || "Failed creating sample database.");
+        showMode2Box(els.mode2CreateStatus, false, data.message || "Operation failed.");
         return;
       }
 
       showMode2Box(els.mode2CreateStatus, true, data.message);
 
-      // Populate Mode 1 Source DB fields in memory so the user can pick a Target DB & migrate
-      const srcCfg = {
-        ...data.source_config,
+      const sidebarCfg = {
+        ...data.connection_config,
         password: serverCfg.password || "",
       };
-      applyConnectionDefaults("source", srcCfg);
-      if (Array.isArray(data.tables)) {
-        renderTablesChecklist(data.tables);
+      applyConnectionToSidebar(role, sidebarCfg);
+      if (role === "source") {
+        if (Array.isArray(data.tables)) {
+          renderTablesChecklist(data.tables);
+        }
+        showConnectionStatus("source", true, `Sample source ready (${data.database})`);
+      } else {
+        showConnectionStatus("target", true, `Empty target ready (${data.database})`);
       }
-      showConnectionStatus("source", true, `Sample DB ready (${data.database})`);
       await refreshDemoDatabasesList();
     } catch (err) {
       showMode2Box(els.mode2CreateStatus, false, `Error: ${err.message}`);
     } finally {
-      els.btnCreateSampleDb.disabled = false;
+      setBusy(false);
     }
   }
 
   async function cleanupDemoDatabasesFlow() {
     const confirmed = await openConfirmModal(
       "Clean up demo databases",
-      "Remove only the demo databases created by this app in the current session? Your existing databases will not be touched.",
+      "Remove only the demo databases (migration_demo_source / migration_demo_target) created by this app in the current session? Your existing databases will not be touched.",
       "Clean up"
     );
     if (!confirmed) return;
@@ -1030,31 +1328,22 @@
         if (defaults.default_ports) {
           state.defaultPorts = defaults.default_ports;
         }
-        const dbs = defaults.supported_databases || ["sqlite", "mysql", "postgres", "mssql", "oracle"];
-        [els.sourceDbType, els.targetDbType, els.mode2DbType].forEach((sel) => {
-          sel.innerHTML = "";
-          dbs.forEach((db) => {
-            const opt = document.createElement("option");
-            opt.value = db;
-            opt.textContent = db;
-            sel.appendChild(opt);
-          });
-        });
-
-        applyConnectionDefaults("source", defaults.source);
-        applyConnectionDefaults("target", defaults.target);
-        els.mode2DbType.value = "postgres";
-        toggleMode2Fields();
+        if (Array.isArray(defaults.supported_databases) && defaults.supported_databases.length) {
+          state.supportedDatabases = defaults.supported_databases;
+        }
         if (defaults.batch_size) {
           els.batchSize.value = defaults.batch_size;
-        }
-        if (Array.isArray(defaults.available_tables) && defaults.available_tables.length) {
-          renderTablesChecklist(defaults.available_tables);
         }
       }
     } catch (err) {
       showGlobalAlert(`Could not load defaults: ${err.message}`);
     }
+
+    [els.sourceDbType, els.targetDbType, els.mode2DbType, els.mode2TgtDbType].forEach((sel) => {
+      populateSelectWithPlaceholder(sel, state.supportedDatabases);
+    });
+    resetSidebarForms();
+    resetMode2Forms();
 
     els.btnStartDemo.addEventListener("click", () => runDemo(false));
     els.btnResetDemo.addEventListener("click", () => runDemo(true));
@@ -1065,10 +1354,59 @@
 
     els.sourceDbType.addEventListener("change", () => toggleDialectFields("source"));
     els.targetDbType.addEventListener("change", () => toggleDialectFields("target"));
-    els.mode2DbType.addEventListener("change", toggleMode2Fields);
 
-    els.btnTestMode2Server.addEventListener("click", testMode2ServerConnection);
-    els.btnCreateSampleDb.addEventListener("click", createSampleDatabaseFlow);
+    [
+      els.sourceSqlitePath,
+      els.sourceHost,
+      els.sourcePort,
+      els.sourceUser,
+      els.sourcePassword,
+      els.sourceDatabase,
+    ].forEach((input) => {
+      input.addEventListener("input", () => updateTestButtonState("source"));
+    });
+
+    [
+      els.targetSqlitePath,
+      els.targetHost,
+      els.targetPort,
+      els.targetUser,
+      els.targetPassword,
+      els.targetDatabase,
+    ].forEach((input) => {
+      input.addEventListener("input", () => updateTestButtonState("target"));
+    });
+
+    els.mode2DbType.addEventListener("change", () => toggleMode2ServerFields("primary"));
+    els.mode2TgtDbType.addEventListener("change", () => toggleMode2ServerFields("target"));
+
+    [
+      els.mode2SqliteDir,
+      els.mode2Host,
+      els.mode2Port,
+      els.mode2User,
+      els.mode2Password,
+      els.mode2AdminDb,
+      els.mode2TgtSqliteDir,
+      els.mode2TgtHost,
+      els.mode2TgtPort,
+      els.mode2TgtUser,
+      els.mode2TgtPassword,
+      els.mode2TgtAdminDb,
+    ].forEach((input) => {
+      input.addEventListener("input", updateMode2Buttons);
+    });
+
+    els.mode2DiffTargetToggle.addEventListener("change", () => {
+      els.mode2TargetServerBox.classList.toggle("hidden", !els.mode2DiffTargetToggle.checked);
+      updateMode2Buttons();
+    });
+
+    els.btnTestMode2Server.addEventListener("click", () => testMode2ServerConnection("primary"));
+    els.btnTestMode2TargetServer.addEventListener("click", () => testMode2ServerConnection("target"));
+    els.btnCreateSampleSource.addEventListener("click", () => createMode2DatabaseFlow("source"));
+    els.btnCreateEmptyTarget.addEventListener("click", () => createMode2DatabaseFlow("target"));
+    els.btnRefreshTestDbs.addEventListener("click", refreshDemoDatabasesList);
     els.btnCleanupDemos.addEventListener("click", cleanupDemoDatabasesFlow);
     els.btnCleanupDemosInline.addEventListener("click", cleanupDemoDatabasesFlow);
 
@@ -1102,6 +1440,13 @@
 
     els.statusFilters.addEventListener("change", renderResultsTable);
     els.tableSearch.addEventListener("input", renderResultsTable);
+
+    els.btnCopySrcSql.addEventListener("click", () =>
+      copySqlBlock(els.manualSrcSql, els.btnCopySrcSql)
+    );
+    els.btnCopyTgtSql.addEventListener("click", () =>
+      copySqlBlock(els.manualTgtSql, els.btnCopyTgtSql)
+    );
   }
 
   document.addEventListener("DOMContentLoaded", init);

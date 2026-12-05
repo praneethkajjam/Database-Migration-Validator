@@ -94,27 +94,29 @@
         <section class="conn-card" id="source-section">
           <div class="conn-card-header">
             <h3>Source DB</h3>
-            <button type="button" class="btn btn-xs btn-outline" id="btn-test-source">Test Connection</button>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-source" disabled>Test Connection</button>
           </div>
           <div class="form-group">
             <label for="source-db-type">Source DB Type</label>
-            <select id="source-db-type" class="input"></select>
+            <select id="source-db-type" class="input">
+              <option value="">Select database type</option>
+            </select>
           </div>
-          <div id="source-sqlite-fields" class="sqlite-fields">
+          <div id="source-sqlite-fields" class="sqlite-fields hidden">
             <div class="form-group">
               <label for="source-sqlite-path">Source SQLite Path</label>
-              <input type="text" id="source-sqlite-path" class="input" placeholder="./sample_source.db" />
+              <input type="text" id="source-sqlite-path" class="input" placeholder="Enter SQLite file path" />
             </div>
           </div>
           <div id="source-network-fields" class="network-fields hidden">
             <div class="form-row">
               <div class="form-group flex-2">
                 <label for="source-host">Host</label>
-                <input type="text" id="source-host" class="input" placeholder="localhost" />
+                <input type="text" id="source-host" class="input" placeholder="Hostname or IP" />
               </div>
               <div class="form-group flex-1">
                 <label for="source-port">Port</label>
-                <input type="text" id="source-port" class="input" placeholder="5432" />
+                <input type="text" id="source-port" class="input" />
               </div>
             </div>
             <div class="form-row">
@@ -139,27 +141,29 @@
         <section class="conn-card" id="target-section">
           <div class="conn-card-header">
             <h3>Target DB</h3>
-            <button type="button" class="btn btn-xs btn-outline" id="btn-test-target">Test Connection</button>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-target" disabled>Test Connection</button>
           </div>
           <div class="form-group">
             <label for="target-db-type">Target DB Type</label>
-            <select id="target-db-type" class="input"></select>
+            <select id="target-db-type" class="input">
+              <option value="">Select database type</option>
+            </select>
           </div>
-          <div id="target-sqlite-fields" class="sqlite-fields">
+          <div id="target-sqlite-fields" class="sqlite-fields hidden">
             <div class="form-group">
               <label for="target-sqlite-path">Target SQLite Path</label>
-              <input type="text" id="target-sqlite-path" class="input" placeholder="./sample_target.db" />
+              <input type="text" id="target-sqlite-path" class="input" placeholder="Enter SQLite file path" />
             </div>
           </div>
           <div id="target-network-fields" class="network-fields hidden">
             <div class="form-row">
               <div class="form-group flex-2">
                 <label for="target-host">Host</label>
-                <input type="text" id="target-host" class="input" placeholder="localhost" />
+                <input type="text" id="target-host" class="input" placeholder="Hostname or IP" />
               </div>
               <div class="form-group flex-1">
                 <label for="target-port">Port</label>
-                <input type="text" id="target-port" class="input" placeholder="3306" />
+                <input type="text" id="target-port" class="input" />
               </div>
             </div>
             <div class="form-row">
@@ -272,16 +276,16 @@
         <!-- Global alert / error banner -->
         <div class="alert alert-error hidden" id="global-alert"></div>
 
-        <!-- Mode 2: Server Login & Sample Database Provisioner -->
+        <!-- Mode 2: Server Login & Source/Target Database Provisioner -->
         <section class="card mode2-card hidden" id="mode2-panel">
           <div class="mode2-header">
             <div>
-              <h3>1. Connect to Your Database Server</h3>
+              <h3>1. Log in to Your Database Server</h3>
               <p class="muted-small">
                 Credentials stay in session memory only and are never saved to disk. Existing databases are never modified without your confirmation.
               </p>
             </div>
-            <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-server">
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-server" disabled>
               Test Connection
             </button>
           </div>
@@ -289,22 +293,24 @@
           <div class="mode2-form-grid">
             <div class="form-group">
               <label for="mode2-db-type">Server DB Type</label>
-              <select id="mode2-db-type" class="input"></select>
+              <select id="mode2-db-type" class="input">
+                <option value="">Select database type</option>
+              </select>
             </div>
 
             <div id="mode2-sqlite-fields" class="form-group hidden">
-              <label for="mode2-sqlite-dir">SQLite Folder / Path Prefix</label>
-              <input type="text" id="mode2-sqlite-dir" class="input" value="./migration_demo_source.db" />
+              <label for="mode2-sqlite-dir">SQLite Folder (optional)</label>
+              <input type="text" id="mode2-sqlite-dir" class="input" placeholder="Current folder (e.g. ./)" />
             </div>
 
-            <div id="mode2-network-fields" class="mode2-network-fields">
+            <div id="mode2-network-fields" class="mode2-network-fields hidden">
               <div class="form-group">
                 <label for="mode2-host">Host</label>
-                <input type="text" id="mode2-host" class="input" placeholder="localhost" />
+                <input type="text" id="mode2-host" class="input" placeholder="Hostname or IP" />
               </div>
               <div class="form-group">
                 <label for="mode2-port">Port</label>
-                <input type="text" id="mode2-port" class="input" placeholder="5432" />
+                <input type="text" id="mode2-port" class="input" />
               </div>
               <div class="form-group">
                 <label for="mode2-user">Username</label>
@@ -315,35 +321,119 @@
                 <input type="password" id="mode2-password" class="input" autocomplete="new-password" />
               </div>
               <div class="form-group">
-                <label for="mode2-admin-db" id="mode2-admin-db-label">Database name (optional for server login)</label>
-                <input type="text" id="mode2-admin-db" class="input" placeholder="postgres / master (optional)" />
+                <label for="mode2-admin-db" id="mode2-admin-db-label">Database name (optional)</label>
+                <input type="text" id="mode2-admin-db" class="input" placeholder="Optional admin DB" />
               </div>
             </div>
           </div>
 
           <div id="mode2-server-status" class="conn-status hidden"></div>
 
-          <div class="mode2-create-bar">
-            <div class="form-group flex-1">
-              <label for="mode2-new-db-name">New Sample Database Name</label>
-              <input
-                type="text"
-                id="mode2-new-db-name"
-                class="input"
-                value="migration_demo_source"
-                placeholder="migration_demo_source"
-              />
+          <!-- Optional separate target server for cross-DB migration -->
+          <div class="mode2-toggle-row">
+            <label class="toggle-check">
+              <input type="checkbox" id="mode2-diff-target-toggle" />
+              <span>Use a different server or database type for the target</span>
+            </label>
+          </div>
+
+          <div id="mode2-target-server-box" class="mode2-subcard hidden">
+            <div class="mode2-header">
+              <div>
+                <h4>Target Server Login</h4>
+                <p class="muted-small">Create <code>migration_demo_target</code> on a different server or dialect (e.g. MySQL → PostgreSQL).</p>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-target-server" disabled>
+                Test Connection
+              </button>
             </div>
-            <button type="button" class="btn btn-primary" id="btn-create-sample-db">
-              Create sample database
-            </button>
+            <div class="mode2-form-grid">
+              <div class="form-group">
+                <label for="mode2-tgt-db-type">Target Server DB Type</label>
+                <select id="mode2-tgt-db-type" class="input">
+                  <option value="">Select database type</option>
+                </select>
+              </div>
+              <div id="mode2-tgt-sqlite-fields" class="form-group hidden">
+                <label for="mode2-tgt-sqlite-dir">Target SQLite Folder (optional)</label>
+                <input type="text" id="mode2-tgt-sqlite-dir" class="input" placeholder="Current folder (e.g. ./)" />
+              </div>
+              <div id="mode2-tgt-network-fields" class="mode2-network-fields hidden">
+                <div class="form-group">
+                  <label for="mode2-tgt-host">Host</label>
+                  <input type="text" id="mode2-tgt-host" class="input" placeholder="Hostname or IP" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-port">Port</label>
+                  <input type="text" id="mode2-tgt-port" class="input" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-user">Username</label>
+                  <input type="text" id="mode2-tgt-user" class="input" autocomplete="off" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-password">Password</label>
+                  <input type="password" id="mode2-tgt-password" class="input" autocomplete="new-password" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-admin-db" id="mode2-tgt-admin-db-label">Database name (optional)</label>
+                  <input type="text" id="mode2-tgt-admin-db" class="input" placeholder="Optional admin DB" />
+                </div>
+              </div>
+            </div>
+            <div id="mode2-tgt-server-status" class="conn-status hidden"></div>
+          </div>
+
+          <!-- Two Provisioning Actions -->
+          <div class="mode2-actions-grid">
+            <div class="mode2-action-box">
+              <label for="mode2-source-db-name">Sample Source Database Name</label>
+              <div class="mode2-action-row">
+                <input
+                  type="text"
+                  id="mode2-source-db-name"
+                  class="input"
+                  value="migration_demo_source"
+                  placeholder="migration_demo_source"
+                />
+                <button type="button" class="btn btn-primary" id="btn-create-sample-source" disabled>
+                  Create sample source database
+                </button>
+              </div>
+            </div>
+
+            <div class="mode2-action-box">
+              <label for="mode2-target-db-name">Empty Target Database Name</label>
+              <div class="mode2-action-row">
+                <input
+                  type="text"
+                  id="mode2-target-db-name"
+                  class="input"
+                  value="migration_demo_target"
+                  placeholder="migration_demo_target"
+                />
+                <button type="button" class="btn btn-secondary" id="btn-create-empty-target" disabled>
+                  Create empty target database
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mode2-footer-actions">
+            <div id="mode2-create-status" class="conn-status hidden flex-1"></div>
             <button type="button" class="btn btn-outline hidden" id="btn-cleanup-demos-inline">
               Clean up demo databases
             </button>
           </div>
 
-          <div id="mode2-create-status" class="conn-status hidden"></div>
-          <p class="muted-small hidden" id="mode2-created-list"></p>
+          <!-- Your test databases panel -->
+          <div id="mode2-test-dbs-panel" class="test-dbs-panel hidden">
+            <div class="test-dbs-header">
+              <h4>Your test databases</h4>
+              <button type="button" class="link-btn" id="btn-refresh-test-dbs">Refresh row counts</button>
+            </div>
+            <div id="mode2-test-dbs-list" class="test-dbs-grid"></div>
+          </div>
         </section>
 
         <!-- Empty state -->
@@ -460,6 +550,50 @@
               <a href="/api/report.json" class="btn btn-outline" id="btn-download-json" download="migration_validation_report.json">
                 Download Report (JSON)
               </a>
+            </div>
+          </section>
+
+          <!-- Check it manually panel -->
+          <section class="card manual-check-card hidden" id="manual-check-panel">
+            <div class="manual-check-header">
+              <div>
+                <h3>Check it manually</h3>
+                <p class="muted-small">
+                  Verify the migrated tables and row counts directly in your SQL client using the connections and queries below.
+                </p>
+              </div>
+              <div class="manual-download-actions">
+                <a href="/api/verify.sql" class="btn btn-primary" id="btn-download-verify-sql" download="verify_migration.sql">
+                  Download SQL script
+                </a>
+                <a href="/api/sample-data.sql" class="btn btn-outline" id="btn-download-sample-sql" download="sample_data.sql">
+                  Download sample data script
+                </a>
+              </div>
+            </div>
+
+            <div class="manual-conn-grid">
+              <div class="manual-conn-box">
+                <h4>Source Database</h4>
+                <div id="manual-src-details" class="manual-details"></div>
+                <p id="manual-src-instructions" class="manual-instructions"></p>
+                <div class="sql-box-header">
+                  <span>Source Verification SQL</span>
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-copy-src-sql">Copy SQL</button>
+                </div>
+                <pre class="sql-pre" id="manual-src-sql"></pre>
+              </div>
+
+              <div class="manual-conn-box">
+                <h4>Target Database</h4>
+                <div id="manual-tgt-details" class="manual-details"></div>
+                <p id="manual-tgt-instructions" class="manual-instructions"></p>
+                <div class="sql-box-header">
+                  <span>Target Verification SQL</span>
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-copy-tgt-sql">Copy SQL</button>
+                </div>
+                <pre class="sql-pre" id="manual-tgt-sql"></pre>
+              </div>
             </div>
           </section>
         </div>

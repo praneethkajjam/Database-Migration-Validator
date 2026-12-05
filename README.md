@@ -12,11 +12,25 @@ Open `http://localhost:8000` and click **Start demo** — no external database, 
 
 ### Mode 1: I have my own database
 
-Choose **I have my own database** on the landing page to enter connection details for your existing source and target databases (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, pick which tables to migrate, and view the validation dashboard. Credentials stay in session memory only.
+Choose **I have my own database** on the landing page. All fields start empty with no demo defaults (`Select database type` placeholder; only the default port is filled after picking a database type). Enter your existing source and target details (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, choose tables to migrate, and inspect validation results. Credentials stay in session memory only.
 
 ### Mode 2: I have a database server but no data
 
-Choose **I have a database server but no data** to log into your own database server, safely create a new sample database (default `migration_demo_source`, asking before replacing if it already exists), and migrate it to any target. Use **Clean up demo databases** when finished to remove only the demo databases created by the app.
+Choose **I have a database server but no data** to log into your database server and create **both**:
+
+- `migration_demo_source` (**Create sample source database**): 10 sample tables (~2,440 rows, mixed types, foreign keys, `NULL`s, and one intentionally problematic table).
+- `migration_demo_target` (**Create empty target database**): a fresh empty target database on the same server, or enable **Use a different server or database type for the target** to test cross-dialect migration (e.g. MySQL → PostgreSQL).
+
+Existing databases are never dropped or modified without your confirmation. The **Your test databases** panel shows live table row counts, and **Clean up demo databases** removes only the `migration_demo_source` and `migration_demo_target` databases created by this app.
+
+### How to verify manually
+
+After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** panel on the dashboard:
+
+- View the exact source and target database names, server host/port, and full file paths for SQLite files (including `demo_data/` files in Mode 3).
+- Follow the tailored client instructions (**DB Browser for SQLite**, **MySQL Workbench**, **pgAdmin**, **SSMS**, **Oracle SQL Developer**, or **DBeaver**).
+- Copy or download ready-to-run verification queries (**Download SQL script** -> `verify_migration.sql`) to list tables, check `SELECT COUNT(*)` per table, and inspect sample rows (`SELECT * ... LIMIT 10`).
+- Use **Download sample data script** (`sample_data.sql`) to inspect or manually import the seed schema and rows.
 
 A pluggable Python + SQLAlchemy 2.x database migration and validation framework with both a FastAPI + HTML/JS UI and a Streamlit + Plotly dashboard.
 

@@ -47,6 +47,12 @@ def test_static_assets_and_defaults() -> None:
     assert "I have my own database" in resp.text
     assert "I have a database server but no data" in resp.text
     assert "Change mode" in resp.text
+    assert "Select database type" in resp.text
+    assert "Check it manually" in resp.text
+    assert "Download SQL script" in resp.text
+    assert "Download sample data script" in resp.text
+    assert "sample_source.db" not in resp.text
+    assert "sample_target.db" not in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -57,6 +63,14 @@ def test_static_assets_and_defaults() -> None:
     data = defaults.json()
     assert "sqlite" in data["supported_databases"]
     assert data["default_ports"]["postgres"] == 5432
+    # Mode 1 must have NO pre-filled demo defaults
+    assert data["source"]["db_type"] == ""
+    assert data["source"]["host"] == ""
+    assert data["source"]["database"] == ""
+    assert data["source"]["port"] is None
+    assert data["target"]["db_type"] == ""
+    assert data["target"]["database"] == ""
+    assert data["available_tables"] == []
 
 
 def test_test_connection_endpoint(tmp_path: Path) -> None:
@@ -224,6 +238,23 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
         == "This table was made to fail on purpose so you can see how errors are reported."
     )
 
+    # Check it manually panel metadata and SQL exports
+    mc = results["manual_check"]
+    assert mc is not None
+    assert "demo_data" in mc["source"]["resolved_path"]
+    assert "demo_data" in mc["target"]["resolved_path"]
+    assert "SELECT COUNT(*)" in mc["source_sql"]
+    assert "SELECT * FROM" in mc["target_sql"]
+
+    verify_sql = client.get("/api/verify.sql")
+    assert verify_sql.status_code == 200
+    assert "SELECT COUNT(*)" in verify_sql.text
+
+    sample_sql = client.get("/api/sample-data.sql?dialect=sqlite")
+    assert sample_sql.status_code == 200
+    assert "CREATE TABLE" in sample_sql.text
+    assert "INSERT INTO" in sample_sql.text
+
     # Reset demo deletes and recreates demo_data/ files
     marker = tmp_path / "demo_data" / "demo_target.db"
     old_mtime = marker.stat().st_mtime_ns
@@ -348,33 +379,62 @@ def test_mode2_sample_db_creation_replace_guard_and_cleanup_sqlite(tmp_path: Pat
     assert bad_name["ok"] is False
     assert bad_name["status"] == "invalid_name"
 
-    # Create a new sample SQLite database
-    demo_db = tmp_path / "migration_demo_source.db"
+    # Create a new sample SQLite source database
+    demo_src_db = tmp_path / "migration_demo_source.db"
+    demo_tgt_db = tmp_path / "migration_demo_target.db"
     create_resp = client.post(
         "/api/mode2/create-sample-db",
         json={
-            "server": {"db_type": "sqlite", "database": str(demo_db)},
-            "database_name": str(demo_db),
+            "server": {"db_type": "sqlite", "database": str(demo_src_db)},
+            "database_name": str(demo_src_db),
+            "role": "source",
+            "seed_data": True,
             "replace_existing": False,
         },
     ).json()
     assert create_resp["ok"] is True
     assert create_resp["status"] == "created"
-    assert len(create_resp["tables"]) == 9
+    assert len(create_resp["tables"]) == 10
+    assert "problematic_records" in create_resp["tables"]
     assert create_resp["created_demo_count"] == 1
-    assert demo_db.exists()
+    assert demo_src_db.exists()
 
     # Verify total rows between 1k and 10k
-    with get_adapter(ConnectionConfig(db_type="sqlite", database=str(demo_db))) as adapter:
+    with get_adapter(ConnectionConfig(db_type="sqlite", database=str(demo_src_db))) as adapter:
         total_rows = sum(adapter.count_rows(t) for t in adapter.list_tables())
         assert 1000 <= total_rows <= 10000
+
+    # Create a new empty target SQLite database
+    tgt_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "sqlite", "database": str(demo_tgt_db)},
+            "database_name": str(demo_tgt_db),
+            "role": "target",
+            "seed_data": False,
+            "replace_existing": False,
+        },
+    ).json()
+    assert tgt_resp["ok"] is True
+    assert tgt_resp["role"] == "target"
+    assert tgt_resp["tables"] == []
+    assert tgt_resp["created_demo_count"] == 2
+    assert demo_tgt_db.exists()
+
+    # "Your test databases" endpoint returns both source (10 tables) and empty target (0 tables)
+    test_dbs = client.get("/api/mode2/demo-databases").json()
+    assert test_dbs["count"] == 2
+    by_role = {d["role"]: d for d in test_dbs["databases"]}
+    assert by_role["source"]["table_count"] == 10
+    assert by_role["target"]["table_count"] == 0
 
     # Replace requires explicit confirmation
     dup_resp = client.post(
         "/api/mode2/create-sample-db",
         json={
-            "server": {"db_type": "sqlite", "database": str(demo_db)},
-            "database_name": str(demo_db),
+            "server": {"db_type": "sqlite", "database": str(demo_src_db)},
+            "database_name": str(demo_src_db),
+            "role": "source",
             "replace_existing": False,
         },
     ).json()
@@ -385,18 +445,20 @@ def test_mode2_sample_db_creation_replace_guard_and_cleanup_sqlite(tmp_path: Pat
     rep_resp = client.post(
         "/api/mode2/create-sample-db",
         json={
-            "server": {"db_type": "sqlite", "database": str(demo_db)},
-            "database_name": str(demo_db),
+            "server": {"db_type": "sqlite", "database": str(demo_src_db)},
+            "database_name": str(demo_src_db),
+            "role": "source",
             "replace_existing": True,
         },
     ).json()
     assert rep_resp["ok"] is True
 
-    # Cleanup removes ONLY the app-created demo DB, leaving user_existing.db intact
+    # Cleanup removes ONLY app-created demo_src_db & demo_tgt_db, leaving user_existing.db intact
     cleanup_resp = client.post("/api/mode2/cleanup").json()
     assert cleanup_resp["ok"] is True
     assert cleanup_resp["remaining_count"] == 0
-    assert not demo_db.exists()
+    assert not demo_src_db.exists()
+    assert not demo_tgt_db.exists()
     assert existing_db.exists()
 
 
@@ -430,25 +492,41 @@ def test_mode2_sample_db_creation_and_cleanup_docker_server() -> None:
         pytest.skip(f"Docker Postgres not reachable: {exc}")
 
     client = TestClient(app)
-    test_db_name = "migration_demo_source_pytest"
+    test_src_name = "migration_demo_source_pytest"
+    test_tgt_name = "migration_demo_target_pytest"
 
-    # Clean up beforehand if leftover from an interrupted run
     create_resp = client.post(
         "/api/mode2/create-sample-db",
         json={
             "server": pg_server,
-            "database_name": test_db_name,
+            "database_name": test_src_name,
+            "role": "source",
+            "seed_data": True,
             "replace_existing": True,
         },
     ).json()
     assert create_resp["ok"] is True
-    assert len(create_resp["tables"]) == 9
+    assert len(create_resp["tables"]) == 10
+
+    tgt_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": pg_server,
+            "database_name": test_tgt_name,
+            "role": "target",
+            "seed_data": False,
+            "replace_existing": True,
+        },
+    ).json()
+    assert tgt_resp["ok"] is True
+    assert tgt_resp["tables"] == []
 
     dup_resp = client.post(
         "/api/mode2/create-sample-db",
         json={
             "server": pg_server,
-            "database_name": test_db_name,
+            "database_name": test_src_name,
+            "role": "source",
             "replace_existing": False,
         },
     ).json()
@@ -457,7 +535,8 @@ def test_mode2_sample_db_creation_and_cleanup_docker_server() -> None:
 
     cleanup_resp = client.post("/api/mode2/cleanup").json()
     assert cleanup_resp["ok"] is True
-    assert test_db_name in cleanup_resp["removed"]
+    assert test_src_name in cleanup_resp["removed"]
+    assert test_tgt_name in cleanup_resp["removed"]
 
 
 

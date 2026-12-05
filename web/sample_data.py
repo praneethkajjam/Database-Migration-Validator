@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 DEMO_DIR_NAME = "demo_data"
 DEFAULT_SAMPLE_DB_NAME = "migration_demo_source"
+DEFAULT_TARGET_DB_NAME = "migration_demo_target"
 DEMO_FAILED_EXPLANATION = (
     "This table was made to fail on purpose so you can see how errors are reported."
 )
@@ -47,15 +48,133 @@ def _chunked_insert(conn: Any, table: Table, rows: list[dict[str, Any]], chunk_s
         conn.execute(table.insert(), rows[start : start + chunk_size])
 
 
+def _seed_problematic_table(engine: Any, dialect: str) -> None:
+    """Create one intentionally problematic table compatible with the source dialect."""
+    d = dialect.lower()
+    if d == "sqlite":
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE problematic_records ("
+                    "id INTEGER PRIMARY KEY, "
+                    "amount NUMERIC, "
+                    "description TEXT)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO problematic_records (id, amount, description) VALUES "
+                    "(1, 100.50, 'valid row'), "
+                    "(2, 'INVALID_NUMBER', 'intentionally corrupt numeric value'), "
+                    "(3, 250.75, 'valid row 3'), "
+                    "(4, 410.00, 'valid row 4'), "
+                    "(5, 99.95, 'valid row 5')"
+                )
+            )
+        return
+
+    if d in {"postgres", "postgresql"}:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE problematic_records ("
+                    "id INTEGER PRIMARY KEY, "
+                    "parent_id INTEGER REFERENCES problematic_records(id) DEFERRABLE INITIALLY DEFERRED, "
+                    "description VARCHAR(200))"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO problematic_records (id, parent_id, description) VALUES "
+                    "(1, 2, 'child row referencing later parent id (fails immediate FK on target)'), "
+                    "(2, NULL, 'parent row'), "
+                    "(3, 2, 'valid child row')"
+                )
+            )
+        return
+
+    if d in {"mysql", "mariadb"}:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE problematic_records ("
+                    "id INT PRIMARY KEY, "
+                    "parent_id INT NULL, "
+                    "description VARCHAR(200), "
+                    "CONSTRAINT fk_prob_self FOREIGN KEY (parent_id) REFERENCES problematic_records(id))"
+                )
+            )
+            conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            try:
+                conn.execute(
+                    text(
+                        "INSERT INTO problematic_records (id, parent_id, description) VALUES "
+                        "(1, 2, 'child row referencing later parent id (fails FK check on target)'), "
+                        "(2, NULL, 'parent row'), "
+                        "(3, 2, 'valid child row')"
+                    )
+                )
+            finally:
+                conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        return
+
+    if d in {"mssql", "sqlserver"}:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE problematic_records ("
+                    "id INT PRIMARY KEY, "
+                    "parent_id INT NULL, "
+                    "description NVARCHAR(200), "
+                    "CONSTRAINT fk_prob_self FOREIGN KEY (parent_id) REFERENCES problematic_records(id))"
+                )
+            )
+            conn.execute(text("ALTER TABLE problematic_records NOCHECK CONSTRAINT fk_prob_self"))
+            conn.execute(
+                text(
+                    "INSERT INTO problematic_records (id, parent_id, description) VALUES "
+                    "(1, 2, 'child row referencing later parent id'), "
+                    "(2, NULL, 'parent row'), "
+                    "(3, 2, 'valid child row')"
+                )
+            )
+            conn.execute(text("ALTER TABLE problematic_records CHECK CONSTRAINT fk_prob_self"))
+        return
+
+    if d == "oracle":
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE problematic_records ("
+                    "id NUMBER(10) PRIMARY KEY, "
+                    "parent_id NUMBER(10) REFERENCES problematic_records(id) DEFERRABLE INITIALLY DEFERRED, "
+                    "description VARCHAR2(200))"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO problematic_records (id, parent_id, description) "
+                    "VALUES (1, 2, 'child row referencing later parent id')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO problematic_records (id, parent_id, description) "
+                    "VALUES (2, NULL, 'parent row')"
+                )
+            )
+
+
 def seed_rich_sample_database(
     config: ConnectionConfig,
     include_demo_anomalies: bool = False,
+    include_problematic: bool = True,
 ) -> list[str]:
-    """Populate a database with 9+ tables (2,400+ rows) compatible with every supported dialect.
+    """Populate a database with 9-10 tables (2,400+ rows) compatible with every supported dialect.
 
-    When ``include_demo_anomalies`` is True (SQLite demo mode), also creates
-    ``partial_sync_records`` and ``problematic_records`` so the validation dashboard
-    demonstrates correct, partial, and failed outcomes together.
+    When ``include_demo_anomalies`` is True (SQLite demo mode), creates 10 tables
+    including ``partial_sync_records`` and ``problematic_records`` so the validation
+    dashboard demonstrates correct, partial, and failed outcomes together.
     """
     adapter = get_adapter(config)
     adapter.connect()
@@ -318,26 +437,8 @@ def seed_rich_sample_database(
                     )
             created_tables.append("partial_sync_records")
 
-            # 2) Intentionally failing demo table: corrupt value in batch 1 -> 0 rows transferred -> FAILED.
-            with engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "CREATE TABLE problematic_records ("
-                        "id INTEGER PRIMARY KEY, "
-                        "amount NUMERIC, "
-                        "description TEXT)"
-                    )
-                )
-                conn.execute(
-                    text(
-                        "INSERT INTO problematic_records (id, amount, description) VALUES "
-                        "(1, 100.50, 'valid row'), "
-                        "(2, 'INVALID_NUMBER', 'intentionally corrupt numeric value'), "
-                        "(3, 250.75, 'valid row 3'), "
-                        "(4, 410.00, 'valid row 4'), "
-                        "(5, 99.95, 'valid row 5')"
-                    )
-                )
+        if include_problematic or include_demo_anomalies:
+            _seed_problematic_table(engine, config.db_type)
             created_tables.append("problematic_records")
 
         logger.info("Seeded %d tables into %s", len(created_tables), config.db_type)
@@ -590,8 +691,9 @@ def provision_sample_database(
     server_cfg: ConnectionConfig,
     new_db_name: str = DEFAULT_SAMPLE_DB_NAME,
     replace_existing: bool = False,
+    seed_sample_data: bool = True,
 ) -> dict[str, Any]:
-    """Create a new sample database on the user's server and seed it with cross-dialect tables.
+    """Create a new database (seeded source or empty target) on the user's server.
 
     Never drops or modifies an existing database unless ``replace_existing=True``.
     """
@@ -615,15 +717,23 @@ def provision_sample_database(
             if db_path.exists() and replace_existing:
                 db_path.unlink()
             db_path.parent.mkdir(parents=True, exist_ok=True)
-            seeded_cfg = ConnectionConfig(db_type="sqlite", database=str(db_path))
-            tables = seed_rich_sample_database(seeded_cfg, include_demo_anomalies=False)
+            target_cfg = ConnectionConfig(db_type="sqlite", database=str(db_path))
+            if seed_sample_data:
+                tables = seed_rich_sample_database(
+                    target_cfg, include_demo_anomalies=False, include_problematic=True
+                )
+                msg = f"Created sample SQLite source database '{db_path}' with {len(tables)} tables."
+            else:
+                with get_adapter(target_cfg):
+                    tables = []
+                msg = f"Created empty SQLite target database '{db_path}'."
             return {
                 "ok": True,
                 "status": "created",
                 "database": str(db_path),
                 "tables": tables,
-                "seeded_config": seeded_cfg,
-                "message": f"Created sample SQLite database '{db_path}' with {len(tables)} tables.",
+                "seeded_config": target_cfg,
+                "message": msg,
             }
         except Exception as exc:
             safe_err = _sanitize_msg(str(exc), server_cfg.password)
@@ -651,16 +761,24 @@ def provision_sample_database(
                     }
                 _drop_server_database(conn, dialect, resolved_name)
 
-            seeded_cfg = _create_server_database(conn, dialect, resolved_name, server_cfg)
+            new_cfg = _create_server_database(conn, dialect, resolved_name, server_cfg)
 
-        tables = seed_rich_sample_database(seeded_cfg, include_demo_anomalies=False)
+        if seed_sample_data:
+            tables = seed_rich_sample_database(
+                new_cfg, include_demo_anomalies=False, include_problematic=True
+            )
+            msg = f"Created sample source database '{resolved_name}' on {dialect} with {len(tables)} tables."
+        else:
+            tables = []
+            msg = f"Created empty target database '{resolved_name}' on {dialect}."
+
         return {
             "ok": True,
             "status": "created",
             "database": resolved_name,
             "tables": tables,
-            "seeded_config": seeded_cfg,
-            "message": f"Created sample database '{resolved_name}' on {dialect} with {len(tables)} tables.",
+            "seeded_config": new_cfg,
+            "message": msg,
         }
     except Exception as exc:
         safe_err = _sanitize_msg(str(exc), server_cfg.password)
@@ -682,6 +800,261 @@ def provision_sample_database(
     finally:
         if engine is not None:
             engine.dispose()
+
+
+def inspect_database_tables(cfg: ConnectionConfig) -> list[dict[str, Any]]:
+    """Return [{table_name, row_count}, ...] for a database using its adapter."""
+    with get_adapter(cfg) as adapter:
+        tables = sorted(adapter.list_tables())
+        rows: list[dict[str, Any]] = []
+        for tbl in tables:
+            try:
+                cnt = adapter.count_rows(tbl)
+            except Exception:
+                cnt = None
+            rows.append({"table_name": tbl, "row_count": cnt})
+        return rows
+
+
+# ---------------------------------------------------------------------------
+# Manual verification & sample SQL export helpers
+# ---------------------------------------------------------------------------
+
+
+def _quote_ident_for_dialect(dialect: str, ident: str) -> str:
+    d = (dialect or "sqlite").lower()
+    if d in {"mysql", "mariadb"}:
+        return f"`{ident.replace('`', '``')}`"
+    if d in {"mssql", "sqlserver"}:
+        return f"[{ident.replace(']', ']]')}]"
+    return f'"{ident.replace(chr(34), chr(34) * 2)}"'
+
+
+def _list_tables_sql(dialect: str) -> str:
+    d = (dialect or "sqlite").lower()
+    if d == "sqlite":
+        return "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name;"
+    if d in {"mysql", "mariadb"}:
+        return "SHOW TABLES;"
+    if d in {"postgres", "postgresql"}:
+        return (
+            "-- In psql you can also run: \\dt\n"
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' ORDER BY table_name;"
+        )
+    if d in {"mssql", "sqlserver"}:
+        return (
+            "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME;"
+        )
+    if d == "oracle":
+        return "SELECT table_name FROM user_tables ORDER BY table_name;"
+    return "SELECT table_name FROM information_schema.tables ORDER BY table_name;"
+
+
+def _sample_select_sql(dialect: str, table_name: str) -> str:
+    q = _quote_ident_for_dialect(dialect, table_name)
+    d = (dialect or "sqlite").lower()
+    if d in {"mssql", "sqlserver"}:
+        return f"SELECT TOP 10 * FROM {q};"
+    if d == "oracle":
+        return f"SELECT * FROM {q} FETCH FIRST 10 ROWS ONLY;"
+    return f"SELECT * FROM {q} LIMIT 10;"
+
+
+def _tool_instructions(dialect: str, db_label: str, resolved_path: str | None) -> str:
+    d = (dialect or "sqlite").lower()
+    if d == "sqlite":
+        path_hint = resolved_path or db_label
+        return (
+            f"Open DB Browser for SQLite (or DBeaver / sqlite3 CLI) and open the file:\n"
+            f"  {path_hint}"
+        )
+    if d in {"mysql", "mariadb"}:
+        return f"Open MySQL Workbench or DBeaver, connect to your MySQL server, and select schema `{db_label}` (e.g. `USE `{db_label}`;`)."
+    if d in {"postgres", "postgresql"}:
+        return f"Open pgAdmin, DBeaver, or `psql`, connect to database `{db_label}`, and open a Query Tool."
+    if d in {"mssql", "sqlserver"}:
+        return f"Open SQL Server Management Studio (SSMS) or DBeaver, connect to your server, and select database `{db_label}`."
+    if d == "oracle":
+        return f"Open Oracle SQL Developer or DBeaver and connect using Service name `{db_label}`."
+    return f"Open your SQL client and connect to `{db_label}`."
+
+
+def _build_side_verification_sql(dialect: str, db_label: str, tables: list[str]) -> str:
+    lines = [
+        f"-- Verification SQL for {dialect.upper()} ({db_label})",
+        "-- 1. List tables",
+        _list_tables_sql(dialect),
+        "",
+        "-- 2. Check row counts for each table",
+    ]
+    for tbl in tables:
+        qt = _quote_ident_for_dialect(dialect, tbl)
+        lines.append(f"SELECT COUNT(*) FROM {qt};")
+    sample_tbl = next((t for t in tables if t not in {"empty_audit_log", "problematic_records"}), tables[0] if tables else "employees")
+    lines.extend(
+        [
+            "",
+            f"-- 3. Inspect sample rows from {sample_tbl}",
+            _sample_select_sql(dialect, sample_tbl),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _describe_connection_public(cfg: ConnectionConfig) -> dict[str, Any]:
+    resolved_path = None
+    if cfg.db_type == "sqlite" and cfg.database and cfg.database != ":memory:":
+        resolved_path = str(Path(cfg.database).resolve())
+    return {
+        "db_type": cfg.db_type,
+        "host": cfg.host or ("local" if cfg.db_type == "sqlite" else ""),
+        "port": cfg.port,
+        "user": cfg.user,
+        "database": cfg.database,
+        "resolved_path": resolved_path,
+    }
+
+
+def build_manual_check_info(
+    src_cfg: ConnectionConfig,
+    tgt_cfg: ConnectionConfig,
+    tables: list[str],
+) -> dict[str, Any]:
+    """Build connection metadata, tool instructions, and copyable SQL for manual verification."""
+    src_info = _describe_connection_public(src_cfg)
+    tgt_info = _describe_connection_public(tgt_cfg)
+    table_list = tables or [
+        "departments",
+        "employees",
+        "projects",
+        "assignments",
+        "activity_logs",
+        "empty_audit_log",
+        "special_chars_notes",
+        "order",
+    ]
+
+    src_sql = _build_side_verification_sql(src_cfg.db_type, src_cfg.database, table_list)
+    tgt_sql = _build_side_verification_sql(tgt_cfg.db_type, tgt_cfg.database, table_list)
+
+    combined_sql = "\n\n".join(
+        [
+            "-- =============================================================",
+            "-- Manual Migration Verification Queries",
+            "-- =============================================================",
+            "",
+            "-- [SOURCE DATABASE]",
+            src_sql,
+            "",
+            "-- [TARGET DATABASE]",
+            tgt_sql,
+            "",
+        ]
+    )
+
+    return {
+        "source": src_info,
+        "target": tgt_info,
+        "tables": table_list,
+        "source_instructions": _tool_instructions(
+            src_cfg.db_type, src_cfg.database, src_info["resolved_path"]
+        ),
+        "target_instructions": _tool_instructions(
+            tgt_cfg.db_type, tgt_cfg.database, tgt_info["resolved_path"]
+        ),
+        "source_sql": src_sql,
+        "target_sql": tgt_sql,
+        "combined_sql": combined_sql,
+    }
+
+
+def generate_sample_data_sql(dialect: str = "sqlite") -> str:
+    """Generate a portable SQL script representing the sample schema and representative seed rows."""
+    d = (dialect or "sqlite").lower()
+    q = lambda ident: _quote_ident_for_dialect(d, ident)
+
+    bool_true = "TRUE" if d in {"postgres", "postgresql"} else "1"
+    bool_false = "FALSE" if d in {"postgres", "postgresql"} else "0"
+    dt_type = "TIMESTAMP" if d in {"postgres", "postgresql", "oracle"} else ("DATETIME2" if d in {"mssql", "sqlserver"} else "DATETIME")
+    str_type = "NVARCHAR" if d in {"mssql", "sqlserver"} else ("VARCHAR2" if d == "oracle" else "VARCHAR")
+
+    dt_lit = lambda s: f"TIMESTAMP '{s}'" if d == "oracle" else f"'{s}'"
+    date_lit = lambda s: f"DATE '{s}'" if d == "oracle" else f"'{s}'"
+
+    lines = [
+        f"-- Sample Migration Dataset Script (dialect: {d})",
+        "-- Representative DDL & seed INSERTs for manual inspection or import.",
+        "",
+        f"CREATE TABLE {q('departments')} (",
+        f"  {q('dept_id')} INTEGER PRIMARY KEY,",
+        f"  {q('dept_name')} {str_type}(100) NOT NULL,",
+        f"  {q('is_active')} {'NUMBER(1)' if d == 'oracle' else ('BIT' if d in {'mssql', 'sqlserver'} else 'BOOLEAN')} NOT NULL",
+        ");",
+        "",
+        f"CREATE TABLE {q('employees')} (",
+        f"  {q('emp_id')} INTEGER PRIMARY KEY,",
+        f"  {q('dept_id')} INTEGER REFERENCES {q('departments')}({q('dept_id')}),",
+        f"  {q('full_name')} {str_type}(150) NOT NULL,",
+        f"  {q('email')} {str_type}(150),",
+        f"  {q('salary')} NUMERIC(12, 2),",
+        f"  {q('hire_date')} DATE NOT NULL,",
+        f"  {q('is_remote')} {'NUMBER(1)' if d == 'oracle' else ('BIT' if d in {'mssql', 'sqlserver'} else 'BOOLEAN')} NOT NULL",
+        ");",
+        "",
+        f"CREATE TABLE {q('projects')} (",
+        f"  {q('project_id')} INTEGER PRIMARY KEY,",
+        f"  {q('title')} {str_type}(120) NOT NULL,",
+        f"  {q('budget')} FLOAT NOT NULL,",
+        f"  {q('created_at')} {dt_type} NOT NULL",
+        ");",
+        "",
+        f"CREATE TABLE {q('assignments')} (",
+        f"  {q('emp_id')} INTEGER REFERENCES {q('employees')}({q('emp_id')}),",
+        f"  {q('project_id')} INTEGER REFERENCES {q('projects')}({q('project_id')}),",
+        f"  {q('hours_allocated')} INTEGER NOT NULL,",
+        f"  PRIMARY KEY ({q('emp_id')}, {q('project_id')})",
+        ");",
+        "",
+        f"CREATE TABLE {q('empty_audit_log')} (",
+        f"  {q('log_id')} INTEGER PRIMARY KEY,",
+        f"  {q('event_name')} {str_type}(100) NOT NULL,",
+        f"  {q('logged_at')} {dt_type} NOT NULL",
+        ");",
+        "",
+        f"CREATE TABLE {q('special_chars_notes')} (",
+        f"  {q('note_id')} INTEGER PRIMARY KEY,",
+        f"  {q('author')} {str_type}(80) NOT NULL,",
+        f"  {q('content')} {'CLOB' if d == 'oracle' else 'TEXT'}",
+        ");",
+        "",
+        f"CREATE TABLE {q('order')} (",
+        f"  {q('id')} INTEGER PRIMARY KEY,",
+        f"  {q('select')} {str_type}(60) NOT NULL,",
+        f"  {q('group')} {str_type}(60),",
+        f"  {q('user')} {str_type}(60) NOT NULL",
+        ");",
+        "",
+        f"INSERT INTO {q('departments')} ({q('dept_id')}, {q('dept_name')}, {q('is_active')}) VALUES (1, 'Engineering', {bool_true});",
+        f"INSERT INTO {q('departments')} ({q('dept_id')}, {q('dept_name')}, {q('is_active')}) VALUES (2, 'Data Science', {bool_true});",
+        f"INSERT INTO {q('departments')} ({q('dept_id')}, {q('dept_name')}, {q('is_active')}) VALUES (3, 'Operations', {bool_false});",
+        "",
+        f"INSERT INTO {q('employees')} ({q('emp_id')}, {q('dept_id')}, {q('full_name')}, {q('email')}, {q('salary')}, {q('hire_date')}, {q('is_remote')}) VALUES (1, 1, 'Employee 0001', 'emp0001@example.com', 66250.50, {date_lit('2020-01-18')}, {bool_false});",
+        f"INSERT INTO {q('employees')} ({q('emp_id')}, {q('dept_id')}, {q('full_name')}, {q('email')}, {q('salary')}, {q('hire_date')}, {q('is_remote')}) VALUES (2, 2, 'Employee 0002', NULL, 67500.50, {date_lit('2020-01-21')}, {bool_true});",
+        f"INSERT INTO {q('employees')} ({q('emp_id')}, {q('dept_id')}, {q('full_name')}, {q('email')}, {q('salary')}, {q('hire_date')}, {q('is_remote')}) VALUES (25, NULL, 'Employee 0025', 'emp0025@example.com', 96250.50, {date_lit('2020-04-01')}, {bool_false});",
+        "",
+        f"INSERT INTO {q('projects')} ({q('project_id')}, {q('title')}, {q('budget')}, {q('created_at')}) VALUES (1, 'Migration Initiative #01', 53750.75, {dt_lit('2024-01-06 09:07:00')});",
+        f"INSERT INTO {q('assignments')} ({q('emp_id')}, {q('project_id')}, {q('hours_allocated')}) VALUES (1, 2, 11);",
+        "",
+        f"INSERT INTO {q('special_chars_notes')} ({q('note_id')}, {q('author')}, {q('content')}) VALUES (1, 'José García', 'Line 1: ''single quotes'' & \"double quotes\"');",
+        f"INSERT INTO {q('special_chars_notes')} ({q('note_id')}, {q('author')}, {q('content')}) VALUES (3, 'NullNote', NULL);",
+        "",
+        f"INSERT INTO {q('order')} ({q('id')}, {q('select')}, {q('group')}, {q('user')}) VALUES (1, 'priority', 'group_1', 'user_1');",
+        f"INSERT INTO {q('order')} ({q('id')}, {q('select')}, {q('group')}, {q('user')}) VALUES (2, 'standard', NULL, 'user_2');",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def drop_demo_database(server_cfg: ConnectionConfig, db_name: str) -> tuple[bool, str]:

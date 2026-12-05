@@ -36,10 +36,14 @@ from validate import (  # noqa: E402
 )
 from web.sample_data import (  # noqa: E402
     DEFAULT_SAMPLE_DB_NAME,
+    DEFAULT_TARGET_DB_NAME,
     DEMO_DIR_NAME,
     DEMO_FAILED_EXPLANATION,
+    build_manual_check_info,
     create_demo_databases,
     drop_demo_database,
+    generate_sample_data_sql,
+    inspect_database_tables,
     provision_sample_database,
     reset_demo_directory,
 )
@@ -74,8 +78,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 class ConnectionPayload(BaseModel):
     """Database connection parameters submitted by the UI or API client."""
 
-    db_type: str = "sqlite"
-    host: str = "localhost"
+    db_type: str = ""
+    host: str = ""
     port: int | None = None
     user: str = ""
     password: str = ""
@@ -139,10 +143,12 @@ class ValidateRequest(BaseModel):
 
 
 class CreateSampleDbRequest(BaseModel):
-    """Request body for Mode 2 server sample-database creation."""
+    """Request body for Mode 2 server sample-database or empty-target creation."""
 
     server: ConnectionPayload
-    database_name: str = DEFAULT_SAMPLE_DB_NAME
+    database_name: str | None = None
+    role: str = "source"  # "source" | "target"
+    seed_data: bool | None = None
     replace_existing: bool = False
 
 
@@ -167,27 +173,15 @@ class _AppState:
 STATE = _AppState()
 
 
-def _env_default(prefix: str, field: str, fallback: str = "") -> str:
-    return os.getenv(f"{prefix}_{field}", fallback)
-
-
-def _default_connection_config(prefix: str) -> ConnectionConfig:
-    db_type = _env_default(prefix, "DB_TYPE", "sqlite").strip().lower()
-    if db_type == "sqlite":
-        fallback_db = "./sample_source.db" if prefix == "SOURCE" else "./sample_target.db"
-        return ConnectionConfig(
-            db_type="sqlite",
-            database=_env_default(prefix, "DATABASE", fallback_db),
-        )
-    port_str = _env_default(prefix, "PORT", str(DEFAULT_PORTS.get(db_type, 0) or ""))
-    return ConnectionConfig(
-        db_type=db_type,
-        host=_env_default(prefix, "HOST", "localhost"),
-        port=int(port_str) if port_str.strip().isdigit() else None,
-        user=_env_default(prefix, "USER", ""),
-        password=_env_default(prefix, "PASSWORD", ""),
-        database=_env_default(prefix, "DATABASE", ""),
-    )
+def _empty_connection_dict() -> dict[str, Any]:
+    return {
+        "db_type": "",
+        "host": "",
+        "port": None,
+        "user": "",
+        "password": "",
+        "database": "",
+    }
 
 
 def _resolve_configs(
@@ -198,16 +192,15 @@ def _resolve_configs(
         last_src = STATE.last_source
         last_tgt = STATE.last_target
 
-    src_cfg = (
-        source_payload.to_connection_config()
-        if source_payload is not None
-        else (last_src or _default_connection_config("SOURCE"))
-    )
-    tgt_cfg = (
-        target_payload.to_connection_config()
-        if target_payload is not None
-        else (last_tgt or _default_connection_config("TARGET"))
-    )
+    src_cfg = source_payload.to_connection_config() if source_payload is not None else last_src
+    tgt_cfg = target_payload.to_connection_config() if target_payload is not None else last_tgt
+
+    if src_cfg is None or not src_cfg.db_type or tgt_cfg is None or not tgt_cfg.db_type:
+        raise HTTPException(
+            status_code=400,
+            detail="Source and target connection details are required.",
+        )
+
     with STATE.lock:
         STATE.last_source = src_cfg
         STATE.last_target = tgt_cfg
@@ -227,6 +220,8 @@ def _build_results_payload(
     mig_results: list[TableMigrationResult],
     generated_at: str | None,
     is_demo: bool = False,
+    src_cfg: ConnectionConfig | None = None,
+    tgt_cfg: ConnectionConfig | None = None,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -249,6 +244,14 @@ def _build_results_payload(
         )
         rows.append(item)
 
+    manual_check = (
+        build_manual_check_info(
+            src_cfg, tgt_cfg, [r.table_name for r in val_results]
+        )
+        if (total_tables > 0 and src_cfg is not None and tgt_cfg is not None)
+        else None
+    )
+
     return {
         "has_results": total_tables > 0,
         "is_demo": is_demo,
@@ -262,6 +265,7 @@ def _build_results_payload(
         },
         "results": rows,
         "migration_results": [asdict(m) for m in mig_results],
+        "manual_check": manual_check,
     }
 
 
@@ -558,39 +562,17 @@ def serve_index() -> FileResponse:
 
 @app.get("/api/defaults")
 def get_defaults() -> dict[str, Any]:
-    """Return supported database types, default ports, and .env defaults."""
-    src = _default_connection_config("SOURCE")
-    tgt = _default_connection_config("TARGET")
+    """Return supported database types and default ports without any pre-filled demo data."""
     batch_raw = os.getenv("MIGRATION_BATCH_SIZE", "1000")
     batch_size = int(batch_raw) if batch_raw.strip().isdigit() else 1000
-
-    tables: list[str] = []
-    try:
-        should_probe = (
-            src.db_type != "sqlite"
-            or src.database == ":memory:"
-            or (bool(src.database) and Path(src.database).exists())
-        )
-        if should_probe:
-            with get_adapter(src) as adapter:
-                ok, _ = adapter.test_connection()
-                if ok:
-                    tables = adapter.list_tables()
-    except Exception:
-        tables = []
-
-    src_dict = asdict(src)
-    tgt_dict = asdict(tgt)
-    src_dict["password"] = ""
-    tgt_dict["password"] = ""
 
     return {
         "supported_databases": get_supported_databases(),
         "default_ports": DEFAULT_PORTS,
         "batch_size": batch_size,
-        "source": src_dict,
-        "target": tgt_dict,
-        "available_tables": tables,
+        "source": _empty_connection_dict(),
+        "target": _empty_connection_dict(),
+        "available_tables": [],
     }
 
 
@@ -598,6 +580,13 @@ def get_defaults() -> dict[str, Any]:
 def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     """Test a source or target database connection and list tables if reachable."""
     cfg = payload.to_connection_config()
+    if not cfg.db_type:
+        return {
+            "ok": False,
+            "message": "Please select a database type.",
+            "tables": [],
+            "role": payload.role,
+        }
     if payload.role == "server":
         if cfg.db_type == "postgres" and not cfg.database:
             cfg.database = "postgres"
@@ -698,7 +687,14 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
         mig_results = list(STATE.migration_results)
         is_demo = STATE.is_demo
 
-    return _build_results_payload(val_results, mig_results, now_iso, is_demo=is_demo)
+    return _build_results_payload(
+        val_results,
+        mig_results,
+        now_iso,
+        is_demo=is_demo,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+    )
 
 
 @app.post("/api/demo/start")
@@ -729,8 +725,74 @@ def get_results() -> dict[str, Any]:
         mig_results = list(STATE.migration_results)
         generated_at = STATE.generated_at
         is_demo = STATE.is_demo
+        src_cfg = STATE.last_source
+        tgt_cfg = STATE.last_target
 
-    return _build_results_payload(val_results, mig_results, generated_at, is_demo=is_demo)
+    return _build_results_payload(
+        val_results,
+        mig_results,
+        generated_at,
+        is_demo=is_demo,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+    )
+
+
+@app.get("/api/manual-check")
+def get_manual_check() -> dict[str, Any]:
+    """Return manual SQL verification queries and connection details for the latest run."""
+    with STATE.lock:
+        val_results = list(STATE.validation_results)
+        src_cfg = STATE.last_source
+        tgt_cfg = STATE.last_target
+
+    if src_cfg is None or tgt_cfg is None:
+        raise HTTPException(
+            status_code=404, detail="No active migration or validation session found."
+        )
+    tables = [r.table_name for r in val_results]
+    return build_manual_check_info(src_cfg, tgt_cfg, tables)
+
+
+@app.get("/api/verify.sql")
+def download_verify_sql() -> Response:
+    """Download the manual verification queries as a .sql script."""
+    with STATE.lock:
+        val_results = list(STATE.validation_results)
+        src_cfg = STATE.last_source
+        tgt_cfg = STATE.last_target
+
+    if src_cfg is None or tgt_cfg is None:
+        content = "-- Run a migration or validation first to generate verification queries.\n"
+    else:
+        info = build_manual_check_info(
+            src_cfg, tgt_cfg, [r.table_name for r in val_results]
+        )
+        content = info["combined_sql"]
+
+    return Response(
+        content=content,
+        media_type="application/sql; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="verify_migration.sql"'
+        },
+    )
+
+
+@app.get("/api/sample-data.sql")
+def download_sample_data_sql(dialect: str | None = Query(default=None)) -> Response:
+    """Download a portable .sql script of the sample schema and seed data."""
+    with STATE.lock:
+        src_cfg = STATE.last_source
+    target_dialect = dialect or (src_cfg.db_type if src_cfg else "sqlite")
+    sql_script = generate_sample_data_sql(target_dialect)
+    return Response(
+        content=sql_script,
+        media_type="application/sql; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="sample_data.sql"'
+        },
+    )
 
 
 @app.get("/api/report.csv")
@@ -800,34 +862,70 @@ def download_report_json() -> JSONResponse:
     )
 
 
-def _public_demo_db_entry(entry: dict[str, Any]) -> dict[str, Any]:
+def _public_demo_db_entry(entry: dict[str, Any], include_tables: bool = False) -> dict[str, Any]:
+    cfg: ConnectionConfig = entry["seeded_cfg"]
+    server_label = (
+        str(Path(cfg.database).resolve())
+        if cfg.db_type == "sqlite"
+        else f"{cfg.host or 'localhost'}:{cfg.port or DEFAULT_PORTS.get(cfg.db_type, '')}"
+    )
+    tables: list[dict[str, Any]] = []
+    if include_tables:
+        try:
+            tables = inspect_database_tables(cfg)
+        except Exception as exc:
+            logger.warning("Failed inspecting demo database %s: %s", entry["database"], exc)
+    total_rows = sum((t["row_count"] or 0) for t in tables)
     return {
+        "role": entry.get("role", "source"),
         "db_type": entry["db_type"],
         "host": entry["host"],
         "port": entry["port"],
+        "server": server_label,
         "database": entry["database"],
         "created_at": entry["created_at"],
+        "table_count": len(tables),
+        "total_rows": total_rows,
+        "tables": tables,
     }
 
 
 @app.post("/api/mode2/create-sample-db")
 def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
-    """Mode 2: Create a new sample database on the user's server and seed it."""
+    """Mode 2: Create a seeded sample source DB or an empty target DB on the user's server."""
+    role = (req.role or "source").strip().lower()
+    if role not in {"source", "target"}:
+        role = "source"
+    seed_flag = req.seed_data if req.seed_data is not None else (role == "source")
+    default_name = DEFAULT_SAMPLE_DB_NAME if role == "source" else DEFAULT_TARGET_DB_NAME
+    requested_name = (req.database_name or "").strip() or default_name
+
     server_cfg = req.server.to_connection_config()
+    if not server_cfg.db_type:
+        return {
+            "ok": False,
+            "status": "invalid_request",
+            "requires_confirmation": False,
+            "database": requested_name,
+            "message": "Please select a database type first.",
+        }
+
     result = provision_sample_database(
         server_cfg=server_cfg,
-        new_db_name=req.database_name,
+        new_db_name=requested_name,
         replace_existing=req.replace_existing,
+        seed_sample_data=seed_flag,
     )
 
     if not result.get("ok"):
         return {
             "ok": False,
+            "role": role,
             "status": result.get("status", "error"),
             "requires_confirmation": bool(result.get("requires_confirmation", False)),
-            "database": result.get("database", req.database_name),
+            "database": result.get("database", requested_name),
             "message": _sanitize_secret(
-                str(result.get("message", "Could not create sample database.")),
+                str(result.get("message", "Could not create database.")),
                 server_cfg.password,
             ),
         }
@@ -835,6 +933,7 @@ def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
     seeded_cfg: ConnectionConfig = result["seeded_config"]
     now_iso = datetime.now(timezone.utc).isoformat()
     record = {
+        "role": role,
         "server_cfg": server_cfg,
         "seeded_cfg": seeded_cfg,
         "db_type": seeded_cfg.db_type,
@@ -845,8 +944,10 @@ def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
     }
 
     with STATE.lock:
-        STATE.last_source = seeded_cfg
-        # Deduplicate tracked entry by target database identity
+        if role == "source":
+            STATE.last_source = seeded_cfg
+        else:
+            STATE.last_target = seeded_cfg
         STATE.created_demo_databases = [
             item
             for item in STATE.created_demo_databases
@@ -858,21 +959,31 @@ def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
             )
         ]
         STATE.created_demo_databases.append(record)
-        public_demos = [_public_demo_db_entry(d) for d in STATE.created_demo_databases]
+        public_demos = [_public_demo_db_entry(d, include_tables=True) for d in STATE.created_demo_databases]
 
     return {
         "ok": True,
+        "role": role,
         "status": "created",
         "database": result["database"],
         "tables": result["tables"],
         "message": result["message"],
-        "source_config": {
+        "connection_config": {
             "db_type": seeded_cfg.db_type,
             "host": seeded_cfg.host,
             "port": seeded_cfg.port,
             "user": seeded_cfg.user,
             "database": seeded_cfg.database,
         },
+        "source_config": {
+            "db_type": seeded_cfg.db_type,
+            "host": seeded_cfg.host,
+            "port": seeded_cfg.port,
+            "user": seeded_cfg.user,
+            "database": seeded_cfg.database,
+        }
+        if role == "source"
+        else None,
         "created_demo_count": len(public_demos),
         "created_demos": public_demos,
     }
@@ -880,9 +991,10 @@ def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
 
 @app.get("/api/mode2/demo-databases")
 def mode2_list_demo_databases() -> dict[str, Any]:
-    """Return the list of Mode 2 demo databases created in this session (no passwords)."""
+    """Return Mode 2 demo databases created in this session along with live table row counts."""
     with STATE.lock:
-        demos = [_public_demo_db_entry(d) for d in STATE.created_demo_databases]
+        entries = list(STATE.created_demo_databases)
+    demos = [_public_demo_db_entry(d, include_tables=True) for d in entries]
     return {"count": len(demos), "databases": demos}
 
 
@@ -915,6 +1027,11 @@ def mode2_cleanup_demo_databases() -> dict[str, Any]:
 
     with STATE.lock:
         STATE.created_demo_databases = remaining
+        if not remaining:
+            if STATE.last_source and STATE.last_source.database in removed:
+                STATE.last_source = None
+            if STATE.last_target and STATE.last_target.database in removed:
+                STATE.last_target = None
 
     return {
         "ok": len(errors) == 0,
