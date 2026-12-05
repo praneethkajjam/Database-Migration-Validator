@@ -32,6 +32,7 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         STATE.last_source = None
         STATE.last_target = None
         STATE.is_demo = False
+        STATE.created_demo_databases.clear()
 
 
 def test_static_assets_and_defaults() -> None:
@@ -307,5 +308,156 @@ def test_mode1_connection_checks_oracle_and_selected_tables(tmp_path: Path, monk
     assert results["is_demo"] is False
     assert results["summary"]["total_tables"] == 2
     assert {r["table_name"] for r in results["results"]} == {"departments", "projects"}
+
+
+def test_mode2_sample_db_creation_replace_guard_and_cleanup_sqlite(tmp_path: Path) -> None:
+    from adapters import get_adapter
+    from web.sample_data import is_permission_error
+
+    assert is_permission_error(RuntimeError("Access denied for user to create database"))
+    assert is_permission_error(RuntimeError("permission denied to create database"))
+
+    client = TestClient(app)
+
+    # Create a pre-existing user SQLite database that must NEVER be touched without confirmation
+    existing_db = tmp_path / "user_existing.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(existing_db)), include_problematic=False)
+
+    exists_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "sqlite", "database": str(existing_db)},
+            "database_name": str(existing_db),
+            "replace_existing": False,
+        },
+    ).json()
+    assert exists_resp["ok"] is False
+    assert exists_resp["status"] == "exists"
+    assert exists_resp["requires_confirmation"] is True
+    assert existing_db.exists()
+
+    # Invalid server database name is rejected cleanly
+    bad_name = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "postgres", "host": "localhost", "user": "migrator"},
+            "database_name": "bad; DROP TABLE users;--",
+            "replace_existing": False,
+        },
+    ).json()
+    assert bad_name["ok"] is False
+    assert bad_name["status"] == "invalid_name"
+
+    # Create a new sample SQLite database
+    demo_db = tmp_path / "migration_demo_source.db"
+    create_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "sqlite", "database": str(demo_db)},
+            "database_name": str(demo_db),
+            "replace_existing": False,
+        },
+    ).json()
+    assert create_resp["ok"] is True
+    assert create_resp["status"] == "created"
+    assert len(create_resp["tables"]) == 9
+    assert create_resp["created_demo_count"] == 1
+    assert demo_db.exists()
+
+    # Verify total rows between 1k and 10k
+    with get_adapter(ConnectionConfig(db_type="sqlite", database=str(demo_db))) as adapter:
+        total_rows = sum(adapter.count_rows(t) for t in adapter.list_tables())
+        assert 1000 <= total_rows <= 10000
+
+    # Replace requires explicit confirmation
+    dup_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "sqlite", "database": str(demo_db)},
+            "database_name": str(demo_db),
+            "replace_existing": False,
+        },
+    ).json()
+    assert dup_resp["ok"] is False
+    assert dup_resp["requires_confirmation"] is True
+
+    # Confirmed replace succeeds
+    rep_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": {"db_type": "sqlite", "database": str(demo_db)},
+            "database_name": str(demo_db),
+            "replace_existing": True,
+        },
+    ).json()
+    assert rep_resp["ok"] is True
+
+    # Cleanup removes ONLY the app-created demo DB, leaving user_existing.db intact
+    cleanup_resp = client.post("/api/mode2/cleanup").json()
+    assert cleanup_resp["ok"] is True
+    assert cleanup_resp["remaining_count"] == 0
+    assert not demo_db.exists()
+    assert existing_db.exists()
+
+
+def test_mode2_sample_db_creation_and_cleanup_docker_server() -> None:
+    import os
+    from adapters import get_adapter
+
+    pg_server = {
+        "db_type": "postgres",
+        "host": os.getenv("TEST_PG_HOST", "localhost"),
+        "port": int(os.getenv("TEST_PG_PORT", "5432")),
+        "user": os.getenv("TEST_PG_USER", "migrator"),
+        "password": os.getenv("TEST_PG_PASSWORD", "migrator_pass"),
+        "database": os.getenv("TEST_PG_DB", "postgres"),
+    }
+    try:
+        with get_adapter(
+            ConnectionConfig(
+                db_type="postgres",
+                host=pg_server["host"],
+                port=pg_server["port"],
+                user=pg_server["user"],
+                password=pg_server["password"],
+                database=pg_server["database"],
+            )
+        ) as adapter:
+            ok, msg = adapter.test_connection()
+            if not ok:
+                pytest.skip(f"Docker Postgres not reachable: {msg}")
+    except Exception as exc:
+        pytest.skip(f"Docker Postgres not reachable: {exc}")
+
+    client = TestClient(app)
+    test_db_name = "migration_demo_source_pytest"
+
+    # Clean up beforehand if leftover from an interrupted run
+    create_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": pg_server,
+            "database_name": test_db_name,
+            "replace_existing": True,
+        },
+    ).json()
+    assert create_resp["ok"] is True
+    assert len(create_resp["tables"]) == 9
+
+    dup_resp = client.post(
+        "/api/mode2/create-sample-db",
+        json={
+            "server": pg_server,
+            "database_name": test_db_name,
+            "replace_existing": False,
+        },
+    ).json()
+    assert dup_resp["ok"] is False
+    assert dup_resp["requires_confirmation"] is True
+
+    cleanup_resp = client.post("/api/mode2/cleanup").json()
+    assert cleanup_resp["ok"] is True
+    assert test_db_name in cleanup_resp["removed"]
+
 
 

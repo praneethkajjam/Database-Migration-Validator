@@ -1,6 +1,24 @@
 # Generic Database Migration Validator
 
-A pluggable Python + SQLAlchemy 2.x database migration and validation framework with an interactive Streamlit + Plotly dashboard.
+**Quick start: run the app and click Start demo**
+
+```bash
+cd db_migrator
+python -m pip install -r requirements.txt
+python -m uvicorn web.main:app --reload --port 8000
+```
+
+Open `http://localhost:8000` and click **Start demo** — no external database, credentials, or Docker required. The demo seeds a sample SQLite database in `demo_data/`, migrates it, and displays correct, partial, and failed validation results in about 30 seconds.
+
+### Mode 1: I have my own database
+
+Choose **I have my own database** on the landing page to enter connection details for your existing source and target databases (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, pick which tables to migrate, and view the validation dashboard. Credentials stay in session memory only.
+
+### Mode 2: I have a database server but no data
+
+Choose **I have a database server but no data** to log into your own database server, safely create a new sample database (default `migration_demo_source`, asking before replacing if it already exists), and migrate it to any target. Use **Clean up demo databases** when finished to remove only the demo databases created by the app.
+
+A pluggable Python + SQLAlchemy 2.x database migration and validation framework with both a FastAPI + HTML/JS UI and a Streamlit + Plotly dashboard.
 
 ## Supported Databases
 
@@ -35,9 +53,11 @@ db_migrator/
 ├── app.py                    # Streamlit dashboard
 ├── web/
 │   ├── main.py               # FastAPI backend
+│   ├── sample_data.py        # Cross-dialect sample database & demo provisioner
 │   └── static/               # Vanilla HTML/CSS/JS + Chart.js dashboard
 └── tests/
-    └── test_migration.py     # Pytest suite (unit + SQLite E2E + MySQL/Postgres/MSSQL pairs)
+    ├── test_migration.py     # Pytest suite (unit + SQLite E2E + MySQL/Postgres/MSSQL pairs)
+    └── test_web_api.py       # Pytest suite for FastAPI endpoints, Demo, Mode 1, and Mode 2
 ```
 
 ## Setup & Quickstart

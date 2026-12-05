@@ -35,9 +35,12 @@ from validate import (  # noqa: E402
     TableValidationResult,
 )
 from web.sample_data import (  # noqa: E402
+    DEFAULT_SAMPLE_DB_NAME,
     DEMO_DIR_NAME,
     DEMO_FAILED_EXPLANATION,
     create_demo_databases,
+    drop_demo_database,
+    provision_sample_database,
     reset_demo_directory,
 )
 
@@ -135,6 +138,14 @@ class ValidateRequest(BaseModel):
     sample_size: int = Field(default=100, ge=1, le=5000)
 
 
+class CreateSampleDbRequest(BaseModel):
+    """Request body for Mode 2 server sample-database creation."""
+
+    server: ConnectionPayload
+    database_name: str = DEFAULT_SAMPLE_DB_NAME
+    replace_existing: bool = False
+
+
 # ---------------------------------------------------------------------------
 # Thread-safe in-memory state
 # ---------------------------------------------------------------------------
@@ -150,6 +161,7 @@ class _AppState:
         self.last_source: ConnectionConfig | None = None
         self.last_target: ConnectionConfig | None = None
         self.is_demo: bool = False
+        self.created_demo_databases: list[dict[str, Any]] = []
 
 
 STATE = _AppState()
@@ -586,6 +598,19 @@ def get_defaults() -> dict[str, Any]:
 def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     """Test a source or target database connection and list tables if reachable."""
     cfg = payload.to_connection_config()
+    if payload.role == "server":
+        if cfg.db_type == "postgres" and not cfg.database:
+            cfg.database = "postgres"
+        elif cfg.db_type == "mssql" and not cfg.database:
+            cfg.database = "master"
+        elif cfg.db_type == "sqlite":
+            return {
+                "ok": True,
+                "message": "SQLite uses local files directly (no server login needed).",
+                "tables": [],
+                "role": payload.role,
+            }
+
     if cfg.db_type == "sqlite":
         if payload.role == "source" and cfg.database != ":memory:":
             if not cfg.database or not Path(cfg.database).exists():
@@ -773,3 +798,132 @@ def download_report_json() -> JSONResponse:
             "Content-Disposition": 'attachment; filename="migration_validation_report.json"'
         },
     )
+
+
+def _public_demo_db_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "db_type": entry["db_type"],
+        "host": entry["host"],
+        "port": entry["port"],
+        "database": entry["database"],
+        "created_at": entry["created_at"],
+    }
+
+
+@app.post("/api/mode2/create-sample-db")
+def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
+    """Mode 2: Create a new sample database on the user's server and seed it."""
+    server_cfg = req.server.to_connection_config()
+    result = provision_sample_database(
+        server_cfg=server_cfg,
+        new_db_name=req.database_name,
+        replace_existing=req.replace_existing,
+    )
+
+    if not result.get("ok"):
+        return {
+            "ok": False,
+            "status": result.get("status", "error"),
+            "requires_confirmation": bool(result.get("requires_confirmation", False)),
+            "database": result.get("database", req.database_name),
+            "message": _sanitize_secret(
+                str(result.get("message", "Could not create sample database.")),
+                server_cfg.password,
+            ),
+        }
+
+    seeded_cfg: ConnectionConfig = result["seeded_config"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    record = {
+        "server_cfg": server_cfg,
+        "seeded_cfg": seeded_cfg,
+        "db_type": seeded_cfg.db_type,
+        "host": seeded_cfg.host,
+        "port": seeded_cfg.port,
+        "database": seeded_cfg.database,
+        "created_at": now_iso,
+    }
+
+    with STATE.lock:
+        STATE.last_source = seeded_cfg
+        # Deduplicate tracked entry by target database identity
+        STATE.created_demo_databases = [
+            item
+            for item in STATE.created_demo_databases
+            if not (
+                item["db_type"] == record["db_type"]
+                and item["host"] == record["host"]
+                and item["port"] == record["port"]
+                and item["database"] == record["database"]
+            )
+        ]
+        STATE.created_demo_databases.append(record)
+        public_demos = [_public_demo_db_entry(d) for d in STATE.created_demo_databases]
+
+    return {
+        "ok": True,
+        "status": "created",
+        "database": result["database"],
+        "tables": result["tables"],
+        "message": result["message"],
+        "source_config": {
+            "db_type": seeded_cfg.db_type,
+            "host": seeded_cfg.host,
+            "port": seeded_cfg.port,
+            "user": seeded_cfg.user,
+            "database": seeded_cfg.database,
+        },
+        "created_demo_count": len(public_demos),
+        "created_demos": public_demos,
+    }
+
+
+@app.get("/api/mode2/demo-databases")
+def mode2_list_demo_databases() -> dict[str, Any]:
+    """Return the list of Mode 2 demo databases created in this session (no passwords)."""
+    with STATE.lock:
+        demos = [_public_demo_db_entry(d) for d in STATE.created_demo_databases]
+    return {"count": len(demos), "databases": demos}
+
+
+@app.post("/api/mode2/cleanup")
+def mode2_cleanup_demo_databases() -> dict[str, Any]:
+    """Remove only the demo databases created by this app during the session."""
+    with STATE.lock:
+        entries = list(STATE.created_demo_databases)
+
+    if not entries:
+        return {
+            "ok": True,
+            "removed": [],
+            "errors": [],
+            "remaining_count": 0,
+            "message": "No demo databases created by this app to clean up.",
+        }
+
+    removed: list[str] = []
+    errors: list[str] = []
+    remaining: list[dict[str, Any]] = []
+
+    for entry in entries:
+        ok, msg = drop_demo_database(entry["server_cfg"], entry["database"])
+        if ok:
+            removed.append(entry["database"])
+        else:
+            errors.append(f"{entry['database']}: {msg}")
+            remaining.append(entry)
+
+    with STATE.lock:
+        STATE.created_demo_databases = remaining
+
+    return {
+        "ok": len(errors) == 0,
+        "removed": removed,
+        "errors": errors,
+        "remaining_count": len(remaining),
+        "message": (
+            f"Cleaned up {len(removed)} demo database(s)."
+            if not errors
+            else f"Removed {len(removed)}, failed {len(errors)}: {'; '.join(errors)}"
+        ),
+    }

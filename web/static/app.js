@@ -35,7 +35,31 @@
 
     mainHeading: document.getElementById("main-heading"),
     mainSubtitle: document.getElementById("main-subtitle"),
-    mode2Notice: document.getElementById("mode2-notice"),
+    mode2Panel: document.getElementById("mode2-panel"),
+    mode2DbType: document.getElementById("mode2-db-type"),
+    mode2SqliteFields: document.getElementById("mode2-sqlite-fields"),
+    mode2NetworkFields: document.getElementById("mode2-network-fields"),
+    mode2SqliteDir: document.getElementById("mode2-sqlite-dir"),
+    mode2Host: document.getElementById("mode2-host"),
+    mode2Port: document.getElementById("mode2-port"),
+    mode2User: document.getElementById("mode2-user"),
+    mode2Password: document.getElementById("mode2-password"),
+    mode2AdminDb: document.getElementById("mode2-admin-db"),
+    mode2AdminDbLabel: document.getElementById("mode2-admin-db-label"),
+    mode2ServerStatus: document.getElementById("mode2-server-status"),
+    mode2NewDbName: document.getElementById("mode2-new-db-name"),
+    mode2CreateStatus: document.getElementById("mode2-create-status"),
+    mode2CreatedList: document.getElementById("mode2-created-list"),
+    btnTestMode2Server: document.getElementById("btn-test-mode2-server"),
+    btnCreateSampleDb: document.getElementById("btn-create-sample-db"),
+    btnCleanupDemos: document.getElementById("btn-cleanup-demos"),
+    btnCleanupDemosInline: document.getElementById("btn-cleanup-demos-inline"),
+
+    confirmModal: document.getElementById("confirm-modal"),
+    confirmModalTitle: document.getElementById("confirm-modal-title"),
+    confirmModalBody: document.getElementById("confirm-modal-body"),
+    btnConfirmCancel: document.getElementById("btn-confirm-cancel"),
+    btnConfirmOk: document.getElementById("btn-confirm-ok"),
 
     sourceDbType: document.getElementById("source-db-type"),
     sourceSqliteFields: document.getElementById("source-sqlite-fields"),
@@ -160,7 +184,7 @@
 
     els.landingView.classList.add("hidden");
     els.workspaceView.classList.remove("hidden");
-    els.mode2Notice.classList.add("hidden");
+    els.mode2Panel.classList.add("hidden");
     els.progressPanel.classList.add("hidden");
 
     if (mode === "demo") {
@@ -169,6 +193,7 @@
       els.sidebar.classList.add("hidden");
       els.btnResetDemo.classList.remove("hidden");
       els.btnResetDemoTop.classList.remove("hidden");
+      els.btnCleanupDemos.classList.add("hidden");
       els.demoStepper.classList.remove("hidden");
       els.mainHeading.textContent = "Interactive SQLite Demo";
       els.mainSubtitle.textContent =
@@ -180,6 +205,7 @@
       els.sidebar.classList.remove("hidden");
       els.btnResetDemo.classList.add("hidden");
       els.btnResetDemoTop.classList.add("hidden");
+      els.btnCleanupDemos.classList.add("hidden");
       els.demoStepper.classList.add("hidden");
       els.mainHeading.textContent = "Generic Database Migration Validator";
       els.mainSubtitle.textContent =
@@ -197,17 +223,27 @@
       }
     } else if (mode === "mode2") {
       els.activeModePill.textContent = "Mode 2: Sample Server DB";
-      els.appShell.classList.add("demo-layout");
-      els.sidebar.classList.add("hidden");
+      els.appShell.classList.remove("demo-layout");
+      els.sidebar.classList.remove("hidden");
       els.btnResetDemo.classList.add("hidden");
       els.btnResetDemoTop.classList.add("hidden");
       els.demoStepper.classList.add("hidden");
       els.mainHeading.textContent = "Create Sample Database on Your Server";
       els.mainSubtitle.textContent =
-        "Provision a new sample database on your own database server and run end-to-end validation.";
+        "Log into your database server, create a fresh sample database, then select a target and run migration.";
+      els.mode2Panel.classList.remove("hidden");
       els.emptyState.classList.add("hidden");
-      els.dashboardContent.classList.add("hidden");
-      els.mode2Notice.classList.remove("hidden");
+      if (
+        !state.latestPayload ||
+        !state.latestPayload.has_results ||
+        state.latestPayload.is_demo
+      ) {
+        els.dashboardContent.classList.add("hidden");
+        els.btnDownloadCsvTop.classList.add("hidden");
+      } else {
+        renderDashboard(state.latestPayload);
+      }
+      refreshDemoDatabasesList();
     }
   }
 
@@ -560,7 +596,7 @@
 
   function renderDashboard(payload) {
     state.latestPayload = payload;
-    if (state.mode === null || state.mode === "mode2") {
+    if (state.mode === null) {
       return;
     }
 
@@ -793,6 +829,199 @@
     });
   }
 
+  function openConfirmModal(title, message, okLabel = "Confirm") {
+    return new Promise((resolve) => {
+      els.confirmModalTitle.textContent = title;
+      els.confirmModalBody.textContent = message;
+      els.btnConfirmOk.textContent = okLabel;
+      els.confirmModal.classList.remove("hidden");
+
+      const cleanup = (result) => {
+        els.confirmModal.classList.add("hidden");
+        els.btnConfirmOk.removeEventListener("click", onOk);
+        els.btnConfirmCancel.removeEventListener("click", onCancel);
+        resolve(result);
+      };
+      const onOk = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+
+      els.btnConfirmOk.addEventListener("click", onOk);
+      els.btnConfirmCancel.addEventListener("click", onCancel);
+    });
+  }
+
+  function toggleMode2Fields() {
+    const dbType = els.mode2DbType.value;
+    if (dbType === "sqlite") {
+      els.mode2SqliteFields.classList.remove("hidden");
+      els.mode2NetworkFields.classList.add("hidden");
+      els.mode2NewDbName.value = "./migration_demo_source.db";
+    } else {
+      els.mode2SqliteFields.classList.add("hidden");
+      els.mode2NetworkFields.classList.remove("hidden");
+      els.mode2AdminDbLabel.textContent =
+        dbType === "oracle" ? "Service name" : "Admin database (optional)";
+      if (els.mode2NewDbName.value.endsWith(".db")) {
+        els.mode2NewDbName.value = "migration_demo_source";
+      }
+      const defaultPort = state.defaultPorts[dbType];
+      const currentPort = els.mode2Port.value.trim();
+      const knownDefaultPorts = Object.values(state.defaultPorts).map(String);
+      if (!currentPort || knownDefaultPorts.includes(currentPort)) {
+        els.mode2Port.value = defaultPort ? String(defaultPort) : "";
+      }
+    }
+    els.mode2ServerStatus.classList.add("hidden");
+  }
+
+  function readMode2ServerConfig() {
+    const dbType = els.mode2DbType.value;
+    if (dbType === "sqlite") {
+      return {
+        role: "server",
+        db_type: "sqlite",
+        database: els.mode2SqliteDir.value.trim() || "./migration_demo_source.db",
+      };
+    }
+    const portVal = els.mode2Port.value.trim();
+    return {
+      role: "server",
+      db_type: dbType,
+      host: els.mode2Host.value.trim() || "localhost",
+      port: /^\d+$/.test(portVal) ? Number(portVal) : null,
+      user: els.mode2User.value,
+      password: els.mode2Password.value,
+      database: els.mode2AdminDb.value.trim(),
+    };
+  }
+
+  function showMode2Box(box, ok, message) {
+    box.textContent = message;
+    box.classList.remove("hidden", "ok", "err");
+    box.classList.add(ok ? "ok" : "err");
+  }
+
+  async function refreshDemoDatabasesList() {
+    try {
+      const res = await fetch("/api/mode2/demo-databases");
+      if (!res.ok) return;
+      const data = await res.json();
+      const count = data.count || 0;
+      const label = count > 0 ? `Clean up demo databases (${count})` : "Clean up demo databases";
+      els.btnCleanupDemos.textContent = label;
+      els.btnCleanupDemosInline.textContent = label;
+
+      if (count > 0 && state.mode === "mode2") {
+        els.btnCleanupDemos.classList.remove("hidden");
+        els.btnCleanupDemosInline.classList.remove("hidden");
+        const names = (data.databases || []).map((d) => `${d.db_type}:${d.database}`).join(", ");
+        els.mode2CreatedList.textContent = `App-created demo databases in this session: ${names}`;
+        els.mode2CreatedList.classList.remove("hidden");
+      } else {
+        els.btnCleanupDemos.classList.add("hidden");
+        els.btnCleanupDemosInline.classList.add("hidden");
+        els.mode2CreatedList.classList.add("hidden");
+      }
+    } catch {
+      // ignore non-fatal list refresh errors
+    }
+  }
+
+  async function testMode2ServerConnection() {
+    const cfg = readMode2ServerConfig();
+    const res = await fetch("/api/test-connection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cfg),
+    });
+    const data = await res.json();
+    showMode2Box(els.mode2ServerStatus, Boolean(data.ok), data.message || "Unknown response");
+  }
+
+  async function createSampleDatabaseFlow() {
+    showGlobalAlert("");
+    const serverCfg = readMode2ServerConfig();
+    const dbName = els.mode2NewDbName.value.trim() || "migration_demo_source";
+
+    const confirmed = await openConfirmModal(
+      "Create sample database",
+      `Create a new sample database named "${dbName}" on ${serverCfg.db_type}? Existing databases will not be modified.`,
+      "Create database"
+    );
+    if (!confirmed) return;
+
+    await submitCreateSampleDb(serverCfg, dbName, false);
+  }
+
+  async function submitCreateSampleDb(serverCfg, dbName, replaceExisting) {
+    els.btnCreateSampleDb.disabled = true;
+    try {
+      const res = await fetch("/api/mode2/create-sample-db", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          server: serverCfg,
+          database_name: dbName,
+          replace_existing: replaceExisting,
+        }),
+      });
+      const data = await res.json();
+
+      if (!data.ok && data.requires_confirmation && !replaceExisting) {
+        const replaceConfirmed = await openConfirmModal(
+          "Database already exists",
+          data.message || `Database "${dbName}" already exists. Replace it?`,
+          "Replace database"
+        );
+        if (replaceConfirmed) {
+          await submitCreateSampleDb(serverCfg, dbName, true);
+        }
+        return;
+      }
+
+      if (!data.ok) {
+        showMode2Box(els.mode2CreateStatus, false, data.message || "Failed creating sample database.");
+        return;
+      }
+
+      showMode2Box(els.mode2CreateStatus, true, data.message);
+
+      // Populate Mode 1 Source DB fields in memory so the user can pick a Target DB & migrate
+      const srcCfg = {
+        ...data.source_config,
+        password: serverCfg.password || "",
+      };
+      applyConnectionDefaults("source", srcCfg);
+      if (Array.isArray(data.tables)) {
+        renderTablesChecklist(data.tables);
+      }
+      showConnectionStatus("source", true, `Sample DB ready (${data.database})`);
+      await refreshDemoDatabasesList();
+    } catch (err) {
+      showMode2Box(els.mode2CreateStatus, false, `Error: ${err.message}`);
+    } finally {
+      els.btnCreateSampleDb.disabled = false;
+    }
+  }
+
+  async function cleanupDemoDatabasesFlow() {
+    const confirmed = await openConfirmModal(
+      "Clean up demo databases",
+      "Remove only the demo databases created by this app in the current session? Your existing databases will not be touched.",
+      "Clean up"
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch("/api/mode2/cleanup", { method: "POST" });
+      const data = await res.json();
+      showMode2Box(els.mode2CreateStatus, Boolean(data.ok), data.message || "Cleanup finished.");
+      await refreshDemoDatabasesList();
+    } catch (err) {
+      showMode2Box(els.mode2CreateStatus, false, `Cleanup failed: ${err.message}`);
+    }
+  }
+
   async function init() {
     try {
       const res = await fetch("/api/defaults");
@@ -802,7 +1031,7 @@
           state.defaultPorts = defaults.default_ports;
         }
         const dbs = defaults.supported_databases || ["sqlite", "mysql", "postgres", "mssql", "oracle"];
-        [els.sourceDbType, els.targetDbType].forEach((sel) => {
+        [els.sourceDbType, els.targetDbType, els.mode2DbType].forEach((sel) => {
           sel.innerHTML = "";
           dbs.forEach((db) => {
             const opt = document.createElement("option");
@@ -814,6 +1043,8 @@
 
         applyConnectionDefaults("source", defaults.source);
         applyConnectionDefaults("target", defaults.target);
+        els.mode2DbType.value = "postgres";
+        toggleMode2Fields();
         if (defaults.batch_size) {
           els.batchSize.value = defaults.batch_size;
         }
@@ -834,6 +1065,12 @@
 
     els.sourceDbType.addEventListener("change", () => toggleDialectFields("source"));
     els.targetDbType.addEventListener("change", () => toggleDialectFields("target"));
+    els.mode2DbType.addEventListener("change", toggleMode2Fields);
+
+    els.btnTestMode2Server.addEventListener("click", testMode2ServerConnection);
+    els.btnCreateSampleDb.addEventListener("click", createSampleDatabaseFlow);
+    els.btnCleanupDemos.addEventListener("click", cleanupDemoDatabasesFlow);
+    els.btnCleanupDemosInline.addEventListener("click", cleanupDemoDatabasesFlow);
 
     els.btnTestSource.addEventListener("click", async () => {
       showGlobalAlert("");

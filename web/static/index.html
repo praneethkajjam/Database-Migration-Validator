@@ -220,6 +220,9 @@
             </p>
           </div>
           <div class="header-actions" id="header-export-actions">
+            <button type="button" class="btn btn-outline hidden" id="btn-cleanup-demos">
+              Clean up demo databases
+            </button>
             <button type="button" class="btn btn-outline hidden" id="btn-reset-demo">
               Reset demo
             </button>
@@ -269,12 +272,78 @@
         <!-- Global alert / error banner -->
         <div class="alert alert-error hidden" id="global-alert"></div>
 
-        <!-- Mode 2 coming-soon / notice card (implemented in Mode 2 commit) -->
-        <section class="card empty-state hidden" id="mode2-notice">
-          <h3>Sample Server Database Builder</h3>
-          <p>
-            Mode 2 provisioning controls are coming up next. Use <strong>Change mode</strong> above to try the Demo or Mode 1.
-          </p>
+        <!-- Mode 2: Server Login & Sample Database Provisioner -->
+        <section class="card mode2-card hidden" id="mode2-panel">
+          <div class="mode2-header">
+            <div>
+              <h3>1. Connect to Your Database Server</h3>
+              <p class="muted-small">
+                Credentials stay in session memory only and are never saved to disk. Existing databases are never modified without your confirmation.
+              </p>
+            </div>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-server">
+              Test Connection
+            </button>
+          </div>
+
+          <div class="mode2-form-grid">
+            <div class="form-group">
+              <label for="mode2-db-type">Server DB Type</label>
+              <select id="mode2-db-type" class="input"></select>
+            </div>
+
+            <div id="mode2-sqlite-fields" class="form-group hidden">
+              <label for="mode2-sqlite-dir">SQLite Folder / Path Prefix</label>
+              <input type="text" id="mode2-sqlite-dir" class="input" value="./migration_demo_source.db" />
+            </div>
+
+            <div id="mode2-network-fields" class="mode2-network-fields">
+              <div class="form-group">
+                <label for="mode2-host">Host</label>
+                <input type="text" id="mode2-host" class="input" placeholder="localhost" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-port">Port</label>
+                <input type="text" id="mode2-port" class="input" placeholder="5432" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-user">Username</label>
+                <input type="text" id="mode2-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-password">Password</label>
+                <input type="password" id="mode2-password" class="input" autocomplete="new-password" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-admin-db" id="mode2-admin-db-label">Database name (optional for server login)</label>
+                <input type="text" id="mode2-admin-db" class="input" placeholder="postgres / master (optional)" />
+              </div>
+            </div>
+          </div>
+
+          <div id="mode2-server-status" class="conn-status hidden"></div>
+
+          <div class="mode2-create-bar">
+            <div class="form-group flex-1">
+              <label for="mode2-new-db-name">New Sample Database Name</label>
+              <input
+                type="text"
+                id="mode2-new-db-name"
+                class="input"
+                value="migration_demo_source"
+                placeholder="migration_demo_source"
+              />
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-create-sample-db">
+              Create sample database
+            </button>
+            <button type="button" class="btn btn-outline hidden" id="btn-cleanup-demos-inline">
+              Clean up demo databases
+            </button>
+          </div>
+
+          <div id="mode2-create-status" class="conn-status hidden"></div>
+          <p class="muted-small hidden" id="mode2-created-list"></p>
         </section>
 
         <!-- Empty state -->
@@ -395,6 +464,18 @@
           </section>
         </div>
       </main>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal (Mode 2 create / replace / cleanup) -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card">
+      <h3 id="confirm-modal-title">Confirm Action</h3>
+      <p id="confirm-modal-body"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="btn-confirm-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-ok">Confirm</button>
+      </div>
     </div>
   </div>
 

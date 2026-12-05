@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -22,8 +23,10 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    create_engine,
     text,
 )
+from sqlalchemy.engine import URL
 
 from adapters import get_adapter
 from adapters.base import ConnectionConfig
@@ -31,9 +34,11 @@ from adapters.base import ConnectionConfig
 logger = logging.getLogger(__name__)
 
 DEMO_DIR_NAME = "demo_data"
+DEFAULT_SAMPLE_DB_NAME = "migration_demo_source"
 DEMO_FAILED_EXPLANATION = (
     "This table was made to fail on purpose so you can see how errors are reported."
 )
+_SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
 def _chunked_insert(conn: Any, table: Table, rows: list[dict[str, Any]], chunk_size: int = 200) -> None:
@@ -364,3 +369,342 @@ def create_demo_databases(
     tgt_cfg = ConnectionConfig(db_type="sqlite", database=str(tgt_path))
     tables = seed_rich_sample_database(src_cfg, include_demo_anomalies=True)
     return src_cfg, tgt_cfg, tables
+
+
+# ---------------------------------------------------------------------------
+# Mode 2: Server database provisioning & safe cleanup
+# ---------------------------------------------------------------------------
+
+
+def validate_database_name(db_type: str, db_name: str) -> str:
+    """Validate and normalize the requested sample database name or SQLite path."""
+    cleaned = (db_name or "").strip() or DEFAULT_SAMPLE_DB_NAME
+    dialect = db_type.strip().lower()
+    if dialect == "sqlite":
+        if not cleaned.lower().endswith(".db") and not cleaned.lower().endswith(".sqlite"):
+            cleaned = f"{cleaned}.db"
+        return cleaned
+    if not _SAFE_IDENT_RE.match(cleaned):
+        raise ValueError(
+            "Database name must start with a letter or underscore and contain only "
+            "letters, numbers, and underscores (max 63 chars)."
+        )
+    return cleaned
+
+
+def is_permission_error(exc: Exception) -> bool:
+    """Heuristically detect insufficient-privilege errors across SQL dialects."""
+    msg = str(exc).lower()
+    markers = (
+        "permission denied",
+        "access denied",
+        "insufficient privilege",
+        "insufficient privileges",
+        "must be owner",
+        "not authorized",
+        "ora-01031",
+        "1044",
+        "1045",
+        "42501",
+        "permission was denied",
+    )
+    return any(m in msg for m in markers)
+
+
+def _sanitize_msg(text_val: str, *secrets: str) -> str:
+    cleaned = text_val
+    for s in secrets:
+        if s:
+            cleaned = cleaned.replace(s, "***")
+    return cleaned
+
+
+def _admin_engine(server_cfg: ConnectionConfig):
+    """Build a server-level SQLAlchemy engine (AUTOCOMMIT) without requiring the target DB."""
+    dialect = server_cfg.db_type.strip().lower()
+    if dialect in {"mysql", "mariadb"}:
+        url = URL.create(
+            drivername="mysql+pymysql",
+            username=server_cfg.user or None,
+            password=server_cfg.password or None,
+            host=server_cfg.host or "localhost",
+            port=server_cfg.port or 3306,
+            database=None,
+            query={"charset": "utf8mb4"},
+        )
+        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+
+    if dialect in {"postgres", "postgresql"}:
+        url = URL.create(
+            drivername="postgresql+psycopg2",
+            username=server_cfg.user or None,
+            password=server_cfg.password or None,
+            host=server_cfg.host or "localhost",
+            port=server_cfg.port or 5432,
+            database=server_cfg.database or "postgres",
+        )
+        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+
+    if dialect in {"mssql", "sqlserver"}:
+        url = URL.create(
+            drivername="mssql+pymssql",
+            username=server_cfg.user or None,
+            password=server_cfg.password or None,
+            host=server_cfg.host or "localhost",
+            port=server_cfg.port or 1433,
+            database="master",
+        )
+        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+
+    if dialect == "oracle":
+        service_name = server_cfg.extra.get("service_name") or server_cfg.database
+        query = {"service_name": service_name} if service_name else {}
+        url = URL.create(
+            drivername="oracle+oracledb",
+            username=server_cfg.user or None,
+            password=server_cfg.password or None,
+            host=server_cfg.host or "localhost",
+            port=server_cfg.port or 1521,
+            query=query,
+        )
+        return create_engine(url, future=True)
+
+    raise ValueError(f"Unsupported database type for provisioning: {server_cfg.db_type}")
+
+
+def _database_exists(conn: Any, dialect: str, db_name: str) -> bool:
+    if dialect in {"mysql", "mariadb"}:
+        row = conn.execute(
+            text(
+                "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA "
+                "WHERE SCHEMA_NAME = :name"
+            ),
+            {"name": db_name},
+        ).first()
+        return row is not None
+    if dialect in {"postgres", "postgresql"}:
+        row = conn.execute(
+            text("SELECT 1 FROM pg_database WHERE datname = :name"),
+            {"name": db_name},
+        ).first()
+        return row is not None
+    if dialect in {"mssql", "sqlserver"}:
+        row = conn.execute(
+            text("SELECT name FROM sys.databases WHERE name = :name"),
+            {"name": db_name},
+        ).first()
+        return row is not None
+    if dialect == "oracle":
+        row = conn.execute(
+            text("SELECT username FROM all_users WHERE username = UPPER(:name)"),
+            {"name": db_name},
+        ).first()
+        return row is not None
+    return False
+
+
+def _drop_server_database(conn: Any, dialect: str, db_name: str) -> None:
+    if dialect in {"mysql", "mariadb"}:
+        conn.execute(text(f"DROP DATABASE IF EXISTS `{db_name}`"))
+    elif dialect in {"postgres", "postgresql"}:
+        conn.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :name AND pid <> pg_backend_pid()"
+            ),
+            {"name": db_name},
+        )
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
+    elif dialect in {"mssql", "sqlserver"}:
+        conn.execute(
+            text(
+                f"IF DB_ID('{db_name}') IS NOT NULL "
+                f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                f"DROP DATABASE [{db_name}]; END"
+            )
+        )
+    elif dialect == "oracle":
+        conn.execute(text(f'DROP USER "{db_name.upper()}" CASCADE'))
+
+
+def _create_server_database(
+    conn: Any, dialect: str, db_name: str, server_cfg: ConnectionConfig
+) -> ConnectionConfig:
+    if dialect in {"mysql", "mariadb"}:
+        conn.execute(
+            text(
+                f"CREATE DATABASE `{db_name}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+        )
+        return ConnectionConfig(
+            db_type=dialect,
+            host=server_cfg.host,
+            port=server_cfg.port,
+            user=server_cfg.user,
+            password=server_cfg.password,
+            database=db_name,
+        )
+
+    if dialect in {"postgres", "postgresql"}:
+        conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+        return ConnectionConfig(
+            db_type=dialect,
+            host=server_cfg.host,
+            port=server_cfg.port,
+            user=server_cfg.user,
+            password=server_cfg.password,
+            database=db_name,
+        )
+
+    if dialect in {"mssql", "sqlserver"}:
+        conn.execute(text(f"CREATE DATABASE [{db_name}]"))
+        return ConnectionConfig(
+            db_type=dialect,
+            host=server_cfg.host,
+            port=server_cfg.port,
+            user=server_cfg.user,
+            password=server_cfg.password,
+            database=db_name,
+        )
+
+    if dialect == "oracle":
+        schema_user = db_name.upper()
+        schema_pwd = server_cfg.password or "DemoSchema123!"
+        conn.execute(text(f'CREATE USER "{schema_user}" IDENTIFIED BY "{schema_pwd}" QUOTA UNLIMITED ON USERS'))
+        conn.execute(text(f'GRANT CONNECT, RESOURCE TO "{schema_user}"'))
+        return ConnectionConfig(
+            db_type="oracle",
+            host=server_cfg.host,
+            port=server_cfg.port,
+            user=schema_user,
+            password=schema_pwd,
+            database=server_cfg.database,
+            extra={"service_name": server_cfg.extra.get("service_name") or server_cfg.database},
+        )
+
+    raise ValueError(f"Unsupported dialect: {dialect}")
+
+
+def provision_sample_database(
+    server_cfg: ConnectionConfig,
+    new_db_name: str = DEFAULT_SAMPLE_DB_NAME,
+    replace_existing: bool = False,
+) -> dict[str, Any]:
+    """Create a new sample database on the user's server and seed it with cross-dialect tables.
+
+    Never drops or modifies an existing database unless ``replace_existing=True``.
+    """
+    dialect = server_cfg.db_type.strip().lower()
+    try:
+        resolved_name = validate_database_name(dialect, new_db_name)
+    except ValueError as exc:
+        return {"ok": False, "status": "invalid_name", "message": str(exc)}
+
+    if dialect == "sqlite":
+        db_path = Path(resolved_name)
+        if db_path.exists() and not replace_existing:
+            return {
+                "ok": False,
+                "status": "exists",
+                "requires_confirmation": True,
+                "database": str(db_path),
+                "message": f"SQLite database '{db_path}' already exists. Replace it?",
+            }
+        try:
+            if db_path.exists() and replace_existing:
+                db_path.unlink()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            seeded_cfg = ConnectionConfig(db_type="sqlite", database=str(db_path))
+            tables = seed_rich_sample_database(seeded_cfg, include_demo_anomalies=False)
+            return {
+                "ok": True,
+                "status": "created",
+                "database": str(db_path),
+                "tables": tables,
+                "seeded_config": seeded_cfg,
+                "message": f"Created sample SQLite database '{db_path}' with {len(tables)} tables.",
+            }
+        except Exception as exc:
+            safe_err = _sanitize_msg(str(exc), server_cfg.password)
+            return {
+                "ok": False,
+                "status": "permission_denied" if is_permission_error(exc) else "error",
+                "message": safe_err,
+            }
+
+    engine = None
+    try:
+        engine = _admin_engine(server_cfg)
+        with engine.connect() as conn:
+            if _database_exists(conn, dialect, resolved_name):
+                if not replace_existing:
+                    return {
+                        "ok": False,
+                        "status": "exists",
+                        "requires_confirmation": True,
+                        "database": resolved_name,
+                        "message": (
+                            f"Database '{resolved_name}' already exists on this {dialect} server. "
+                            "Do you want to replace it?"
+                        ),
+                    }
+                _drop_server_database(conn, dialect, resolved_name)
+
+            seeded_cfg = _create_server_database(conn, dialect, resolved_name, server_cfg)
+
+        tables = seed_rich_sample_database(seeded_cfg, include_demo_anomalies=False)
+        return {
+            "ok": True,
+            "status": "created",
+            "database": resolved_name,
+            "tables": tables,
+            "seeded_config": seeded_cfg,
+            "message": f"Created sample database '{resolved_name}' on {dialect} with {len(tables)} tables.",
+        }
+    except Exception as exc:
+        safe_err = _sanitize_msg(str(exc), server_cfg.password)
+        if is_permission_error(exc):
+            return {
+                "ok": False,
+                "status": "permission_denied",
+                "message": (
+                    "Permission denied: your database user does not have privileges to create "
+                    f"databases on this {dialect} server. Ask an admin for CREATE DATABASE privileges "
+                    "or create an empty database and use Mode 1."
+                ),
+            }
+        return {
+            "ok": False,
+            "status": "error",
+            "message": safe_err,
+        }
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def drop_demo_database(server_cfg: ConnectionConfig, db_name: str) -> tuple[bool, str]:
+    """Drop a single demo database previously created by this app."""
+    dialect = server_cfg.db_type.strip().lower()
+    if dialect == "sqlite":
+        try:
+            db_path = Path(db_name)
+            if db_path.exists():
+                db_path.unlink()
+            return True, f"Removed SQLite demo database '{db_name}'."
+        except Exception as exc:
+            return False, str(exc)
+
+    engine = None
+    try:
+        resolved_name = validate_database_name(dialect, db_name)
+        engine = _admin_engine(server_cfg)
+        with engine.connect() as conn:
+            _drop_server_database(conn, dialect, resolved_name)
+        return True, f"Removed demo database '{resolved_name}' from {dialect}."
+    except Exception as exc:
+        return False, _sanitize_msg(str(exc), server_cfg.password)
+    finally:
+        if engine is not None:
+            engine.dispose()
