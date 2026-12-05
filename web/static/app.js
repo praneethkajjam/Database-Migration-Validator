@@ -184,9 +184,16 @@
       els.mainHeading.textContent = "Generic Database Migration Validator";
       els.mainSubtitle.textContent =
         "Connect your source and target databases, select tables, migrate, and verify integrity.";
-      if (!state.latestPayload || !state.latestPayload.has_results) {
+      if (
+        !state.latestPayload ||
+        !state.latestPayload.has_results ||
+        state.latestPayload.is_demo
+      ) {
         els.emptyState.classList.remove("hidden");
         els.dashboardContent.classList.add("hidden");
+        els.btnDownloadCsvTop.classList.add("hidden");
+      } else {
+        renderDashboard(state.latestPayload);
       }
     } else if (mode === "mode2") {
       els.activeModePill.textContent = "Mode 2: Sample Server DB";
@@ -243,6 +250,13 @@
       if (!currentPort || knownDefaultPorts.includes(currentPort)) {
         portInput.value = defaultPort ? String(defaultPort) : "";
       }
+    }
+    const statusBox = prefix === "source" ? els.sourceConnStatus : els.targetConnStatus;
+    if (statusBox) {
+      statusBox.classList.add("hidden");
+    }
+    if (prefix === "source") {
+      renderTablesChecklist([]);
     }
   }
 
@@ -450,11 +464,16 @@
 
   async function startMigrationJob(retryOnly) {
     showGlobalAlert("");
+    const selectedTables = getSelectedTables();
+    if (!retryOnly && state.availableTables.length > 0 && !selectedTables) {
+      showGlobalAlert("Please select at least one table to migrate.");
+      return;
+    }
     setBusy(true);
     const payload = {
       source: readConnectionConfig("source"),
       target: readConnectionConfig("target"),
-      selected_tables: getSelectedTables(),
+      selected_tables: selectedTables,
       batch_size: Number(els.batchSize.value) || 1000,
     };
 
@@ -486,6 +505,11 @@
 
   async function runValidation() {
     showGlobalAlert("");
+    const selectedTables = getSelectedTables();
+    if (state.availableTables.length > 0 && !selectedTables) {
+      showGlobalAlert("Please select at least one table to validate.");
+      return;
+    }
     setBusy(true);
     els.progressPanel.classList.remove("hidden");
     els.demoStepper.classList.add("hidden");

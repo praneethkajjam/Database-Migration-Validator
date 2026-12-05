@@ -245,3 +245,67 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
     assert marker.exists()
     assert marker.stat().st_mtime_ns != old_mtime
 
+
+def test_mode1_connection_checks_oracle_and_selected_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from web.main import ConnectionPayload
+
+    # 1. Oracle payload maps database -> extra.service_name
+    ora_cfg = ConnectionPayload(
+        db_type="oracle",
+        host="db.example.local",
+        port=1521,
+        user="scott",
+        password="super_secret_password",
+        database="ORCLPDB1",
+    ).to_connection_config()
+    assert ora_cfg.extra.get("service_name") == "ORCLPDB1"
+
+    # 2. Missing SQLite source file fails without creating an empty file
+    client = TestClient(app)
+    missing_path = tmp_path / "does_not_exist.db"
+    res = client.post(
+        "/api/test-connection",
+        json={"role": "source", "db_type": "sqlite", "database": str(missing_path)},
+    )
+    assert res.status_code == 200
+    assert res.json()["ok"] is False
+    assert not missing_path.exists()
+
+    # 3. Defaults never expose passwords
+    monkeypatch.setenv("SOURCE_PASSWORD", "top_secret_env_pw")
+    defaults = client.get("/api/defaults").json()
+    assert defaults["source"]["password"] == ""
+    assert defaults["target"]["password"] == ""
+
+    # 4. Selected-tables migration in Mode 1 migrates only selected tables
+    src_db = tmp_path / "m1_src.db"
+    tgt_db = tmp_path / "m1_tgt.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(src_db)), include_problematic=False)
+
+    mig_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(tgt_db)},
+            "selected_tables": ["departments", "projects"],
+            "batch_size": 100,
+        },
+    )
+    assert mig_resp.status_code == 200
+    job_id = mig_resp.json()["job_id"]
+
+    progress: dict = {}
+    for _ in range(40):
+        p = client.get(f"/api/migrate/{job_id}").json()
+        progress = p
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert progress["status"] == "completed"
+    results = client.get("/api/results").json()
+    assert results["is_demo"] is False
+    assert results["summary"]["total_tables"] == 2
+    assert {r["table_name"] for r in results["results"]} == {"departments", "projects"}
+
+

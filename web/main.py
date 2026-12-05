@@ -93,14 +93,28 @@ class ConnectionPayload(BaseModel):
 
     def to_connection_config(self) -> ConnectionConfig:
         """Convert request payload into an adapter ConnectionConfig."""
+        dialect = self.db_type.strip().lower()
+        extra: dict[str, Any] = {}
+        if dialect == "oracle" and self.database:
+            extra["service_name"] = self.database
         return ConnectionConfig(
-            db_type=self.db_type.strip().lower(),
+            db_type=dialect,
             host=self.host,
             port=self.port,
             user=self.user,
             password=self.password,
             database=self.database,
+            extra=extra,
         )
+
+
+def _sanitize_secret(text: str, *secrets: str) -> str:
+    """Mask any non-empty secret strings before logging or returning errors."""
+    cleaned = text
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "***")
+    return cleaned
 
 
 class MigrateRequest(BaseModel):
@@ -340,13 +354,14 @@ def _run_migration_job(
             finished_at=now_iso,
         )
     except Exception as exc:
-        logger.exception("Migration job %s failed", job_id)
+        safe_err = _sanitize_secret(str(exc), source_cfg.password, target_cfg.password)
+        logger.error("Migration job %s failed: %s", job_id, safe_err)
         _update_job(
             job_id,
             status="failed",
             current_state="ERROR",
-            error=str(exc),
-            message=f"Migration failed: {exc}",
+            error=safe_err,
+            message=f"Migration failed: {safe_err}",
             finished_at=datetime.now(timezone.utc).isoformat(),
         )
 
@@ -552,12 +567,17 @@ def get_defaults() -> dict[str, Any]:
     except Exception:
         tables = []
 
+    src_dict = asdict(src)
+    tgt_dict = asdict(tgt)
+    src_dict["password"] = ""
+    tgt_dict["password"] = ""
+
     return {
         "supported_databases": get_supported_databases(),
         "default_ports": DEFAULT_PORTS,
         "batch_size": batch_size,
-        "source": asdict(src),
-        "target": asdict(tgt),
+        "source": src_dict,
+        "target": tgt_dict,
         "available_tables": tables,
     }
 
@@ -566,6 +586,23 @@ def get_defaults() -> dict[str, Any]:
 def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     """Test a source or target database connection and list tables if reachable."""
     cfg = payload.to_connection_config()
+    if cfg.db_type == "sqlite":
+        if payload.role == "source" and cfg.database != ":memory:":
+            if not cfg.database or not Path(cfg.database).exists():
+                return {
+                    "ok": False,
+                    "message": f"SQLite source file not found: {cfg.database or '(empty path)'}",
+                    "tables": [],
+                    "role": payload.role,
+                }
+    elif not cfg.host.strip():
+        return {
+            "ok": False,
+            "message": "Host is required.",
+            "tables": [],
+            "role": payload.role,
+        }
+
     try:
         with get_adapter(cfg) as adapter:
             ok, msg = adapter.test_connection()
@@ -574,18 +611,22 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
                 try:
                     tables = adapter.list_tables()
                 except Exception as exc:
-                    logger.warning("Failed listing tables after connection test: %s", exc)
+                    logger.warning(
+                        "Failed listing tables after connection test: %s",
+                        _sanitize_secret(str(exc), cfg.password),
+                    )
         return {
             "ok": ok,
-            "message": msg,
+            "message": _sanitize_secret(msg, cfg.password),
             "tables": tables,
             "role": payload.role,
         }
     except Exception as exc:
-        logger.warning("Connection test error (%s): %s", cfg.db_type, exc)
+        safe_err = _sanitize_secret(str(exc), cfg.password)
+        logger.warning("Connection test error (%s): %s", cfg.db_type, safe_err)
         return {
             "ok": False,
-            "message": str(exc),
+            "message": safe_err,
             "tables": [],
             "role": payload.role,
         }
@@ -620,8 +661,9 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
                 req.selected_tables if req.selected_tables else None
             )
     except Exception as exc:
-        logger.exception("Validation run failed")
-        raise HTTPException(status_code=400, detail=f"Validation failed: {exc}") from exc
+        safe_err = _sanitize_secret(str(exc), src_cfg.password, tgt_cfg.password)
+        logger.error("Validation run failed: %s", safe_err)
+        raise HTTPException(status_code=400, detail=f"Validation failed: {safe_err}") from exc
 
     now_iso = datetime.now(timezone.utc).isoformat()
     with STATE.lock:
