@@ -14,6 +14,8 @@ Open `http://localhost:8000` and click **Start demo** — no external database, 
 
 Choose **I have my own database** on the landing page. All fields start empty with no demo defaults (`Select database type` placeholder; only the default port is filled after picking a database type). Enter your existing source and target details (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, choose tables, and click either action:
 
+- **Optional target database name**: Leave the target database name (or SQLite file path) empty to automatically create a target named after the source database (for SQLite, `<source_name>.db` inside `data/` or your chosen folder). If the target is missing on the server, the app previews the target name and asks before creating it.
+- **Safe same-server handling**: Same-server detection compares normalized hosts/IPs, ports, instances, and server fingerprints regardless of credentials. Same-server + same-database migrations are blocked; when target name is omitted on the same server, it auto-suggests `<source_name>_migrated` so source data is never overwritten. Existing target databases and tables prompt whether to skip or replace.
 - **Migrate and Validate**: Copies selected tables from source to target, then automatically validates them and opens the results dashboard.
 - **Validate only (no changes)**: Read-only check of existing source and target tables without writing anything (use this to check data that was already migrated, by this app or by another tool).
 

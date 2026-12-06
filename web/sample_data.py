@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import os
 import re
+import socket
+import sys
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -520,7 +524,7 @@ def _sanitize_msg(text_val: str, *secrets: str) -> str:
     return cleaned
 
 
-def _admin_engine(server_cfg: ConnectionConfig):
+def _admin_engine(server_cfg: ConnectionConfig, use_maintenance_db: bool = False):
     """Build a server-level SQLAlchemy engine (AUTOCOMMIT) without requiring the target DB."""
     dialect = server_cfg.db_type.strip().lower()
     if dialect in {"mysql", "mariadb"}:
@@ -536,13 +540,14 @@ def _admin_engine(server_cfg: ConnectionConfig):
         return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
 
     if dialect in {"postgres", "postgresql"}:
+        pg_db = "postgres" if use_maintenance_db else (server_cfg.database or "postgres")
         url = URL.create(
             drivername="postgresql+psycopg2",
             username=server_cfg.user or None,
             password=server_cfg.password or None,
             host=server_cfg.host or "localhost",
             port=server_cfg.port or 5432,
-            database=server_cfg.database or "postgres",
+            database=pg_db,
         )
         return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
 
@@ -605,8 +610,9 @@ def _database_exists(conn: Any, dialect: str, db_name: str) -> bool:
 
 
 def _drop_server_database(conn: Any, dialect: str, db_name: str) -> None:
+    q = _quote_ident_for_dialect(dialect, db_name)
     if dialect in {"mysql", "mariadb"}:
-        conn.execute(text(f"DROP DATABASE IF EXISTS `{db_name}`"))
+        conn.execute(text(f"DROP DATABASE IF EXISTS {q}"))
     elif dialect in {"postgres", "postgresql"}:
         conn.execute(
             text(
@@ -615,26 +621,29 @@ def _drop_server_database(conn: Any, dialect: str, db_name: str) -> None:
             ),
             {"name": db_name},
         )
-        conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
+        conn.execute(text(f"DROP DATABASE IF EXISTS {q}"))
     elif dialect in {"mssql", "sqlserver"}:
+        safe_lit = db_name.replace("'", "''")
         conn.execute(
             text(
-                f"IF DB_ID('{db_name}') IS NOT NULL "
-                f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
-                f"DROP DATABASE [{db_name}]; END"
+                f"IF DB_ID(N'{safe_lit}') IS NOT NULL "
+                f"BEGIN ALTER DATABASE {q} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                f"DROP DATABASE {q}; END"
             )
         )
     elif dialect == "oracle":
-        conn.execute(text(f'DROP USER "{db_name.upper()}" CASCADE'))
+        q_upper = _quote_ident_for_dialect(dialect, db_name.upper())
+        conn.execute(text(f"DROP USER {q_upper} CASCADE"))
 
 
 def _create_server_database(
     conn: Any, dialect: str, db_name: str, server_cfg: ConnectionConfig
 ) -> ConnectionConfig:
+    q = _quote_ident_for_dialect(dialect, db_name)
     if dialect in {"mysql", "mariadb"}:
         conn.execute(
             text(
-                f"CREATE DATABASE `{db_name}` "
+                f"CREATE DATABASE {q} "
                 "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
             )
         )
@@ -648,7 +657,7 @@ def _create_server_database(
         )
 
     if dialect in {"postgres", "postgresql"}:
-        conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+        conn.execute(text(f"CREATE DATABASE {q} ENCODING 'UTF8'"))
         return ConnectionConfig(
             db_type=dialect,
             host=server_cfg.host,
@@ -659,7 +668,7 @@ def _create_server_database(
         )
 
     if dialect in {"mssql", "sqlserver"}:
-        conn.execute(text(f"CREATE DATABASE [{db_name}]"))
+        conn.execute(text(f"CREATE DATABASE {q}"))
         return ConnectionConfig(
             db_type=dialect,
             host=server_cfg.host,
@@ -671,9 +680,10 @@ def _create_server_database(
 
     if dialect == "oracle":
         schema_user = db_name.upper()
+        q_user = _quote_ident_for_dialect(dialect, schema_user)
         schema_pwd = server_cfg.password or "DemoSchema123!"
-        conn.execute(text(f'CREATE USER "{schema_user}" IDENTIFIED BY "{schema_pwd}" QUOTA UNLIMITED ON USERS'))
-        conn.execute(text(f'GRANT CONNECT, RESOURCE TO "{schema_user}"'))
+        conn.execute(text(f'CREATE USER {q_user} IDENTIFIED BY "{schema_pwd}" QUOTA UNLIMITED ON USERS'))
+        conn.execute(text(f"GRANT CONNECT, RESOURCE TO {q_user}"))
         return ConnectionConfig(
             db_type="oracle",
             host=server_cfg.host,
@@ -685,6 +695,968 @@ def _create_server_database(
         )
 
     raise ValueError(f"Unsupported dialect: {dialect}")
+
+
+# ---------------------------------------------------------------------------
+# Optional target database naming, sanitization & same-server detection
+# ---------------------------------------------------------------------------
+
+DEFAULT_TARGET_DATA_DIR = "data"
+
+_DEFAULT_PORTS: dict[str, int] = {
+    "mysql": 3306,
+    "mariadb": 3306,
+    "postgres": 5432,
+    "postgresql": 5432,
+    "mssql": 1433,
+    "sqlserver": 1433,
+    "oracle": 1521,
+}
+
+_DIALECT_MAX_DB_NAME_LEN: dict[str, int] = {
+    "postgres": 63,
+    "postgresql": 63,
+    "mysql": 64,
+    "mariadb": 64,
+    "mssql": 128,
+    "sqlserver": 128,
+    "oracle": 128,
+}
+
+_RESERVED_DB_NAMES: set[str] = {
+    "admin",
+    "all",
+    "alter",
+    "and",
+    "any",
+    "as",
+    "begin",
+    "between",
+    "by",
+    "case",
+    "check",
+    "column",
+    "constraint",
+    "create",
+    "database",
+    "databases",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "exists",
+    "false",
+    "for",
+    "from",
+    "full",
+    "grant",
+    "group",
+    "having",
+    "in",
+    "index",
+    "information_schema",
+    "inner",
+    "insert",
+    "into",
+    "is",
+    "join",
+    "key",
+    "left",
+    "like",
+    "limit",
+    "master",
+    "model",
+    "msdb",
+    "mysql",
+    "not",
+    "null",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "performance_schema",
+    "postgres",
+    "primary",
+    "public",
+    "references",
+    "right",
+    "select",
+    "set",
+    "sys",
+    "system",
+    "table",
+    "tempdb",
+    "template0",
+    "template1",
+    "then",
+    "to",
+    "true",
+    "union",
+    "unique",
+    "update",
+    "user",
+    "values",
+    "where",
+    "with",
+}
+
+
+def extract_source_base_name(source_cfg: ConnectionConfig) -> str:
+    """Derive a clean base database name from the source connection config."""
+    dialect = (source_cfg.db_type or "").strip().lower()
+    if dialect == "sqlite":
+        stem = Path((source_cfg.database or "").strip()).stem
+        return stem or "migrated_db"
+    raw = (
+        (source_cfg.database or "").strip()
+        or (source_cfg.extra.get("service_name") or "").strip()
+        or "migrated_db"
+    )
+    return raw
+
+
+def sanitize_database_name_for_dialect(db_type: str, raw_name: str) -> tuple[str, bool, str | None]:
+    """Sanitize a database name according to target dialect rules.
+
+    Returns ``(sanitized_name, was_changed, explanation)``.
+    """
+    dialect = (db_type or "").strip().lower()
+    original = (raw_name or "").strip()
+
+    if dialect == "sqlite":
+        stem = Path(original).stem if original.lower().endswith((".db", ".sqlite")) else original
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")
+        cleaned = re.sub(r"_+", "_", cleaned) or "migrated_db"
+        changed = cleaned != stem
+        reason = "Invalid filename characters were replaced." if changed else None
+        return cleaned, changed, reason
+
+    max_len = _DIALECT_MAX_DB_NAME_LEN.get(dialect, 63)
+    reasons: list[str] = []
+
+    candidate = original or "migrated_db"
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", candidate)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned:
+        cleaned = "migrated_db"
+        reasons.append("replaced empty or unsupported name")
+    elif cleaned != candidate:
+        reasons.append("replaced unsupported characters")
+
+    if not re.match(r"^[A-Za-z_]", cleaned):
+        cleaned = f"db_{cleaned}"
+        reasons.append("added letter prefix")
+
+    if dialect in {"postgres", "postgresql"} and cleaned != cleaned.lower():
+        cleaned = cleaned.lower()
+        reasons.append("converted to lowercase for PostgreSQL")
+
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip("_") or cleaned[:max_len]
+        reasons.append(f"shortened to {max_len} characters")
+
+    if cleaned.lower() in _RESERVED_DB_NAMES:
+        suffix = "_db"
+        cleaned = f"{cleaned[: max_len - len(suffix)]}{suffix}"
+        reasons.append("avoided reserved keyword")
+
+    changed = cleaned != original
+    explanation = (
+        f"Adjusted for {dialect} naming rules ({', '.join(reasons)})."
+        if changed and reasons
+        else None
+    )
+    return cleaned, changed, explanation
+
+
+def build_sqlite_target_path(
+    base_name: str, target_folder: str | None = None, suffix: str = ""
+) -> Path:
+    """Resolve an SQLite target file path inside ``target_folder`` (default ``data/``)."""
+    folder_raw = (target_folder or "").strip() or DEFAULT_TARGET_DATA_DIR
+    stem, _, _ = sanitize_database_name_for_dialect("sqlite", base_name)
+    if suffix:
+        stem = f"{stem}{suffix}"
+    filename = stem if stem.lower().endswith((".db", ".sqlite")) else f"{stem}.db"
+    return (Path(folder_raw) / filename).resolve()
+
+
+def _db_names_equal(dialect: str, name_a: str, name_b: str) -> bool:
+    a = (name_a or "").strip()
+    b = (name_b or "").strip()
+    if not a or not b:
+        return False
+    d = (dialect or "").strip().lower()
+    if d in {"mssql", "sqlserver", "postgres", "postgresql", "oracle"}:
+        return a.lower() == b.lower()
+    if d in {"mysql", "mariadb"}:
+        if sys.platform.startswith("win"):
+            return a.lower() == b.lower()
+        return a == b
+    return a.lower() == b.lower()
+
+
+def _split_host_and_instance(cfg: ConnectionConfig) -> tuple[str, str]:
+    raw_host = (cfg.host or "").strip()
+    instance = str(cfg.extra.get("instance") or "").strip()
+    dialect = (cfg.db_type or "").strip().lower()
+    if dialect in {"mssql", "sqlserver"} and "\\" in raw_host:
+        host_part, _, inst_part = raw_host.partition("\\")
+        return host_part.strip(), (instance or inst_part.strip()).lower()
+    return raw_host, instance.lower()
+
+
+def _effective_port(cfg: ConnectionConfig) -> int | None:
+    if cfg.port is not None and int(cfg.port) > 0:
+        return int(cfg.port)
+    dialect = (cfg.db_type or "").strip().lower()
+    return _DEFAULT_PORTS.get(dialect)
+
+
+def _local_host_names() -> set[str]:
+    names = {"", "localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"}
+    for candidate in (socket.gethostname(), socket.getfqdn()):
+        if candidate:
+            low = candidate.strip().lower()
+            names.add(low)
+            names.add(low.split(".")[0])
+    return names
+
+
+def _resolve_host_ips(host: str) -> set[str]:
+    cleaned = (host or "").strip().strip("[]").lower()
+    if not cleaned or cleaned in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+        return {"127.0.0.1", "::1"}
+    ips: set[str] = set()
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+        if ip_obj.is_loopback:
+            return {"127.0.0.1", "::1"}
+        return {str(ip_obj)}
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(cleaned, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        try:
+            infos = socket.getaddrinfo(cleaned, None)
+        except OSError:
+            infos = []
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(addr.split("%")[0])
+            if ip_obj.is_loopback:
+                ips.update({"127.0.0.1", "::1"})
+            else:
+                ips.add(str(ip_obj))
+        except ValueError:
+            ips.add(addr.lower())
+    return ips
+
+
+def _local_machine_ips() -> set[str]:
+    ips = {"127.0.0.1", "::1"}
+    for name in (socket.gethostname(), socket.getfqdn()):
+        if name:
+            ips.update(_resolve_host_ips(name))
+    return ips
+
+
+def _hosts_match(host_a: str, host_b: str) -> bool:
+    a = (host_a or "").strip().strip("[]").lower() or "localhost"
+    b = (host_b or "").strip().strip("[]").lower() or "localhost"
+    if a == b:
+        return True
+    local_names = _local_host_names()
+    local_ips = _local_machine_ips()
+    a_ips = _resolve_host_ips(a)
+    b_ips = _resolve_host_ips(b)
+    a_is_local = a in local_names or bool(a_ips & local_ips)
+    b_is_local = b in local_names or bool(b_ips & local_ips)
+    if a_is_local and b_is_local:
+        return True
+    if a_ips and b_ips and bool(a_ips & b_ips):
+        return True
+    return False
+
+
+def _dialect_family(dialect: str) -> str:
+    d = (dialect or "").strip().lower()
+    if d in {"mysql", "mariadb"}:
+        return "mysql"
+    if d in {"postgres", "postgresql"}:
+        return "postgres"
+    if d in {"mssql", "sqlserver"}:
+        return "mssql"
+    return d
+
+
+def fetch_server_fingerprint(cfg: ConnectionConfig) -> dict[str, Any] | None:
+    """Query a lightweight server identity fingerprint for same-server detection.
+
+    Returns ``None`` for SQLite or if the server cannot be queried.
+    """
+    dialect = (cfg.db_type or "").strip().lower()
+    if not dialect or dialect == "sqlite":
+        return None
+    family = _dialect_family(dialect)
+    engine = None
+    try:
+        engine = _admin_engine(cfg, use_maintenance_db=True)
+        with engine.connect() as conn:
+            if family == "mysql":
+                row = conn.execute(text("SELECT @@server_uuid")).first()
+                if row and row[0]:
+                    return {"family": "mysql", "kind": "uuid", "value": str(row[0]).strip().lower()}
+                row2 = conn.execute(text("SELECT @@hostname, @@port")).first()
+                if row2:
+                    return {
+                        "family": "mysql",
+                        "kind": "host_port",
+                        "value": f"{str(row2[0] or '').strip().lower()}:{row2[1]}",
+                    }
+            elif family == "postgres":
+                try:
+                    row = conn.execute(text("SELECT system_identifier::text FROM pg_control_system()")).first()
+                    if row and row[0]:
+                        return {"family": "postgres", "kind": "system_id", "value": str(row[0]).strip()}
+                except Exception:
+                    pass
+                row2 = conn.execute(
+                    text(
+                        "SELECT COALESCE(inet_server_addr()::text, ''), "
+                        "COALESCE(inet_server_port()::text, '')"
+                    )
+                ).first()
+                if row2 and (row2[0] or row2[1]):
+                    return {
+                        "family": "postgres",
+                        "kind": "addr_port",
+                        "value": f"{str(row2[0]).strip().lower()}:{str(row2[1]).strip()}",
+                    }
+            elif family == "mssql":
+                row = conn.execute(text("SELECT CAST(@@SERVERNAME AS NVARCHAR(256))")).first()
+                if row and row[0]:
+                    return {"family": "mssql", "kind": "servername", "value": str(row[0]).strip().lower()}
+    except Exception:
+        return None
+    finally:
+        if engine is not None:
+            engine.dispose()
+    return None
+
+
+def detect_same_server(
+    source_cfg: ConnectionConfig,
+    target_cfg: ConnectionConfig,
+    source_fingerprint: dict[str, Any] | None = None,
+    target_fingerprint: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare host/port/instance and optional server fingerprints without using credentials."""
+    src_dialect = (source_cfg.db_type or "").strip().lower()
+    tgt_dialect = (target_cfg.db_type or "").strip().lower()
+    if not src_dialect or not tgt_dialect:
+        return {"same_server": False, "reason": "Database type not selected", "same_sqlite_file": False}
+
+    if src_dialect == "sqlite" and tgt_dialect == "sqlite":
+        src_path = (source_cfg.database or "").strip()
+        tgt_path = (target_cfg.database or "").strip()
+        if src_path and tgt_path:
+            same_file = os.path.normcase(str(Path(src_path).resolve())) == os.path.normcase(
+                str(Path(tgt_path).resolve())
+            )
+            return {
+                "same_server": same_file,
+                "same_sqlite_file": same_file,
+                "reason": "Resolved SQLite file path matches source" if same_file else "Different SQLite file paths",
+            }
+        return {"same_server": False, "same_sqlite_file": False, "reason": "SQLite target path not yet resolved"}
+
+    if src_dialect == "sqlite" or tgt_dialect == "sqlite":
+        return {"same_server": False, "same_sqlite_file": False, "reason": "SQLite and server databases"}
+
+    src_host, src_inst = _split_host_and_instance(source_cfg)
+    tgt_host, tgt_inst = _split_host_and_instance(target_cfg)
+    src_port = _effective_port(source_cfg)
+    tgt_port = _effective_port(target_cfg)
+
+    hosts_equal = _hosts_match(src_host, tgt_host)
+    ports_equal = src_port == tgt_port
+    # For SQL Server, require matching instance name too
+    src_is_mssql = _dialect_family(src_dialect) == "mssql"
+    tgt_is_mssql = _dialect_family(tgt_dialect) == "mssql"
+    instance_equal = (src_inst == tgt_inst) if (src_is_mssql or tgt_is_mssql) else True
+
+    if hosts_equal and ports_equal and instance_equal:
+        return {
+            "same_server": True,
+            "same_sqlite_file": False,
+            "reason": "Normalized host and port match",
+        }
+
+    # Check strong server fingerprint if available (e.g. Docker/CNAME alias to same server)
+    if (
+        source_fingerprint
+        and target_fingerprint
+        and source_fingerprint.get("family") == target_fingerprint.get("family")
+    ):
+        kind_s = source_fingerprint.get("kind")
+        kind_t = target_fingerprint.get("kind")
+        if kind_s == kind_t and kind_s in {"uuid", "system_id"}:
+            if source_fingerprint.get("value") and source_fingerprint.get("value") == target_fingerprint.get("value"):
+                return {
+                    "same_server": True,
+                    "same_sqlite_file": False,
+                    "reason": "Server fingerprint matches",
+                }
+        elif kind_s == kind_t and kind_s in {"host_port", "addr_port", "servername"}:
+            # Avoid false positives across different client-mapped container ports on localhost
+            if ports_equal and source_fingerprint.get("value") == target_fingerprint.get("value"):
+                return {
+                    "same_server": True,
+                    "same_sqlite_file": False,
+                    "reason": "Server address fingerprint matches",
+                }
+
+    return {"same_server": False, "same_sqlite_file": False, "reason": "Different server host or port"}
+
+
+def _list_existing_tables(cfg: ConnectionConfig) -> list[str]:
+    try:
+        with get_adapter(cfg) as adapter:
+            return adapter.list_tables()
+    except Exception:
+        return []
+
+
+def _find_next_available_db_name(
+    dialect: str, base_name: str, check_exists_fn: Any
+) -> str:
+    stem_base = base_name if base_name.endswith("_migrated") else f"{base_name}_migrated"
+    first_cand, _, _ = sanitize_database_name_for_dialect(dialect, stem_base)
+    if not check_exists_fn(first_cand):
+        return first_cand
+    for idx in range(2, 50):
+        cand, _, _ = sanitize_database_name_for_dialect(dialect, f"{stem_base}_{idx}")
+        if not check_exists_fn(cand):
+            return cand
+    return first_cand
+
+
+def resolve_target_database_plan(
+    source_cfg: ConnectionConfig,
+    target_cfg: ConnectionConfig,
+    target_folder: str | None = None,
+    source_fingerprint: dict[str, Any] | None = None,
+    target_fingerprint: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute resolved target database name, same-server status, collision checks, and existence."""
+    src_dialect = (source_cfg.db_type or "").strip().lower()
+    tgt_dialect = (target_cfg.db_type or "").strip().lower()
+    raw_target = (target_cfg.database or "").strip()
+    target_was_empty = raw_target == ""
+    source_base = extract_source_base_name(source_cfg)
+
+    if not src_dialect or not tgt_dialect:
+        return {
+            "ok": False,
+            "blocked": True,
+            "block_reason": "Select both source and target database types first.",
+            "same_server": False,
+            "target_database_name": raw_target,
+            "target_name_was_empty": target_was_empty,
+            "exists": False,
+            "will_create": False,
+            "existing_tables": [],
+            "preview_text": "",
+        }
+
+    # --- SQLite Target ---
+    if tgt_dialect == "sqlite":
+        src_resolved = (
+            os.path.normcase(str(Path(source_cfg.database).resolve()))
+            if src_dialect == "sqlite" and (source_cfg.database or "").strip()
+            else None
+        )
+        auto_renamed = False
+        auto_rename_reason = None
+        if target_was_empty:
+            cand_path = build_sqlite_target_path(source_base, target_folder)
+            if src_resolved and os.path.normcase(str(cand_path)) == src_resolved:
+                cand_path = build_sqlite_target_path(source_base, target_folder, suffix="_migrated")
+                auto_renamed = True
+                auto_rename_reason = (
+                    f"Target is on the same server as source, so the database was named "
+                    f"'{cand_path.stem}' to protect your source data."
+                )
+            resolved_str = str(cand_path)
+            # Strip .db for logical name display/sanitization notice
+            display_name = str(cand_path)
+            sanitized_changed = False
+            sanitize_reason = None
+        else:
+            cand_path = Path(raw_target).resolve()
+            resolved_str = str(cand_path)
+            display_name = resolved_str
+            sanitized_changed = False
+            sanitize_reason = None
+            if src_resolved and os.path.normcase(resolved_str) == src_resolved:
+                return {
+                    "ok": True,
+                    "blocked": True,
+                    "block_reason": "Source and target would be the same database. Enter a different target name.",
+                    "same_server": True,
+                    "target_database_name": display_name,
+                    "resolved_database": resolved_str,
+                    "target_name_was_empty": target_was_empty,
+                    "sanitized_changed": False,
+                    "sanitize_reason": None,
+                    "auto_renamed": False,
+                    "auto_rename_reason": None,
+                    "exists": cand_path.exists(),
+                    "will_create": False,
+                    "existing_tables": [],
+                    "suggested_alternative": str(
+                        build_sqlite_target_path(source_base, str(cand_path.parent), suffix="_migrated")
+                    ),
+                    "preview_text": f"Target database: {display_name} (same as source)",
+                    "oracle_blocked": False,
+                }
+
+        exists = cand_path.exists()
+        existing_tables = _list_existing_tables(ConnectionConfig(db_type="sqlite", database=resolved_str)) if exists else []
+        alt = None
+        if exists:
+            parent_dir = str(cand_path.parent)
+            alt_path = _find_next_available_db_name(
+                "sqlite",
+                cand_path.stem,
+                lambda stem: build_sqlite_target_path(stem, parent_dir).exists(),
+            )
+            alt = str(build_sqlite_target_path(alt_path, parent_dir))
+        same_srv = bool(src_resolved and os.path.normcase(resolved_str) == src_resolved)
+        status_label = "(already exists)" if exists else "(will be created)"
+        return {
+            "ok": True,
+            "blocked": False,
+            "block_reason": None,
+            "same_server": same_srv,
+            "target_database_name": display_name,
+            "resolved_database": resolved_str,
+            "target_name_was_empty": target_was_empty,
+            "sanitized_changed": sanitized_changed,
+            "sanitize_reason": sanitize_reason,
+            "auto_renamed": auto_renamed,
+            "auto_rename_reason": auto_rename_reason,
+            "exists": exists,
+            "will_create": not exists,
+            "existing_tables": existing_tables,
+            "suggested_alternative": alt,
+            "preview_text": f"Target database: {display_name} {status_label}",
+            "oracle_blocked": False,
+        }
+
+    # --- Server Targets (MySQL, Postgres, MSSQL, Oracle) ---
+    srv_check = detect_same_server(source_cfg, target_cfg, source_fingerprint, target_fingerprint)
+    same_server = bool(srv_check["same_server"])
+
+    if tgt_dialect == "oracle":
+        entered = raw_target or (target_cfg.extra.get("service_name") or "").strip()
+        if not entered:
+            return {
+                "ok": False,
+                "blocked": True,
+                "block_reason": (
+                    "Cannot create Oracle database automatically. Ask your DBA for a service or schema."
+                ),
+                "oracle_blocked": True,
+                "same_server": same_server,
+                "target_database_name": "",
+                "resolved_database": "",
+                "target_name_was_empty": True,
+                "sanitized_changed": False,
+                "sanitize_reason": None,
+                "auto_renamed": False,
+                "auto_rename_reason": None,
+                "exists": False,
+                "will_create": False,
+                "existing_tables": [],
+                "suggested_alternative": None,
+                "preview_text": "Target database: Oracle service/schema required",
+            }
+        oracle_cfg = ConnectionConfig(
+            db_type="oracle",
+            host=target_cfg.host,
+            port=target_cfg.port,
+            user=target_cfg.user,
+            password=target_cfg.password,
+            database=entered,
+            extra={**target_cfg.extra, "service_name": entered},
+        )
+        if same_server and _db_names_equal("oracle", entered, source_base):
+            return {
+                "ok": True,
+                "blocked": True,
+                "block_reason": "Source and target would be the same database. Enter a different target name.",
+                "oracle_blocked": False,
+                "same_server": True,
+                "target_database_name": entered,
+                "resolved_database": entered,
+                "target_name_was_empty": False,
+                "sanitized_changed": False,
+                "sanitize_reason": None,
+                "auto_renamed": False,
+                "auto_rename_reason": None,
+                "exists": True,
+                "will_create": False,
+                "existing_tables": [],
+                "suggested_alternative": None,
+                "preview_text": f"Target database: {entered} (same as source)",
+            }
+        existing_tables = _list_existing_tables(oracle_cfg)
+        return {
+            "ok": True,
+            "blocked": False,
+            "block_reason": None,
+            "oracle_blocked": False,
+            "same_server": same_server,
+            "target_database_name": entered,
+            "resolved_database": entered,
+            "target_name_was_empty": False,
+            "sanitized_changed": False,
+            "sanitize_reason": None,
+            "auto_renamed": False,
+            "auto_rename_reason": None,
+            "exists": True,
+            "will_create": False,
+            "existing_tables": existing_tables,
+            "suggested_alternative": None,
+            "preview_text": f"Target database: {entered} (existing Oracle service)",
+        }
+
+    # MySQL / Postgres / MSSQL
+    auto_renamed = False
+    auto_rename_reason = None
+    raw_candidate = source_base if target_was_empty else raw_target
+    sanitized, sanitized_changed, sanitize_reason = sanitize_database_name_for_dialect(tgt_dialect, raw_candidate)
+
+    if same_server and target_was_empty:
+        # Never collide on same server when target name was omitted
+        if _db_names_equal(tgt_dialect, sanitized, source_base):
+            renamed_raw = f"{sanitized}_migrated"
+            sanitized, _, _ = sanitize_database_name_for_dialect(tgt_dialect, renamed_raw)
+            auto_renamed = True
+            sanitized_changed = False
+            sanitize_reason = None
+            auto_rename_reason = (
+                f"Target is on the same server as source, so the database was named "
+                f"'{sanitized}' to protect your source data."
+            )
+    elif same_server and (
+        _db_names_equal(tgt_dialect, sanitized, source_base)
+        or _db_names_equal(tgt_dialect, raw_target, source_base)
+    ):
+        return {
+            "ok": True,
+            "blocked": True,
+            "block_reason": "Source and target would be the same database. Enter a different target name.",
+            "oracle_blocked": False,
+            "same_server": True,
+            "target_database_name": sanitized,
+            "resolved_database": sanitized,
+            "target_name_was_empty": target_was_empty,
+            "sanitized_changed": sanitized_changed,
+            "sanitize_reason": sanitize_reason,
+            "auto_renamed": False,
+            "auto_rename_reason": None,
+            "exists": True,
+            "will_create": False,
+            "existing_tables": [],
+            "suggested_alternative": None,
+            "preview_text": f"Target database: {sanitized} (same as source)",
+        }
+
+    # Check server existence when credentials are provided
+    exists = False
+    existing_tables: list[str] = []
+    suggested_alt: str | None = None
+    server_check_error: str | None = None
+    has_creds = bool((target_cfg.host or "").strip())
+    if has_creds:
+        engine = None
+        try:
+            engine = _admin_engine(target_cfg, use_maintenance_db=True)
+            with engine.connect() as conn:
+                exists = _database_exists(conn, tgt_dialect, sanitized)
+                if exists:
+                    resolved_cfg = ConnectionConfig(
+                        db_type=tgt_dialect,
+                        host=target_cfg.host,
+                        port=target_cfg.port,
+                        user=target_cfg.user,
+                        password=target_cfg.password,
+                        database=sanitized,
+                        extra=dict(target_cfg.extra),
+                    )
+                    existing_tables = _list_existing_tables(resolved_cfg)
+                    suggested_alt = _find_next_available_db_name(
+                        tgt_dialect,
+                        source_base if auto_renamed else sanitized,
+                        lambda cand: _database_exists(conn, tgt_dialect, cand),
+                    )
+        except Exception as exc:
+            server_check_error = _sanitize_msg(str(exc), target_cfg.password)
+        finally:
+            if engine is not None:
+                engine.dispose()
+
+    status_label = "(already exists)" if exists else "(will be created)"
+    return {
+        "ok": True,
+        "blocked": False,
+        "block_reason": None,
+        "oracle_blocked": False,
+        "same_server": same_server,
+        "target_database_name": sanitized,
+        "resolved_database": sanitized,
+        "target_name_was_empty": target_was_empty,
+        "sanitized_changed": sanitized_changed,
+        "sanitize_reason": sanitize_reason,
+        "auto_renamed": auto_renamed,
+        "auto_rename_reason": auto_rename_reason,
+        "exists": exists,
+        "will_create": not exists,
+        "existing_tables": existing_tables,
+        "suggested_alternative": suggested_alt,
+        "preview_text": f"Target database: {sanitized} {status_label}",
+        "server_check_error": server_check_error,
+    }
+
+
+def create_empty_target_database(
+    target_cfg: ConnectionConfig,
+    resolved_name: str,
+) -> dict[str, Any]:
+    """Create a missing target database for Mode 1 migrations (without dropping anything)."""
+    dialect = (target_cfg.db_type or "").strip().lower()
+    if dialect == "oracle":
+        return {
+            "ok": False,
+            "status": "unsupported",
+            "message": "Cannot create Oracle database automatically. Ask your DBA for a service or schema.",
+        }
+    if dialect == "sqlite":
+        try:
+            db_path = Path(resolved_name).resolve()
+            if db_path.exists():
+                return {
+                    "ok": True,
+                    "status": "exists",
+                    "created": False,
+                    "database": str(db_path),
+                    "config": ConnectionConfig(db_type="sqlite", database=str(db_path)),
+                }
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg = ConnectionConfig(db_type="sqlite", database=str(db_path))
+            with get_adapter(cfg):
+                pass
+            return {
+                "ok": True,
+                "status": "created",
+                "created": True,
+                "database": str(db_path),
+                "config": cfg,
+            }
+        except Exception as exc:
+            safe_err = _sanitize_msg(str(exc), target_cfg.password)
+            return {
+                "ok": False,
+                "status": "permission_denied" if is_permission_error(exc) else "error",
+                "message": (
+                    "Your user cannot create databases on this server. Ask your admin or enter an existing database name."
+                    if is_permission_error(exc)
+                    else safe_err
+                ),
+            }
+
+    sanitized, _, _ = sanitize_database_name_for_dialect(dialect, resolved_name)
+    engine = None
+    try:
+        engine = _admin_engine(target_cfg, use_maintenance_db=True)
+        with engine.connect() as conn:
+            if _database_exists(conn, dialect, sanitized):
+                return {
+                    "ok": True,
+                    "status": "exists",
+                    "created": False,
+                    "database": sanitized,
+                    "config": ConnectionConfig(
+                        db_type=dialect,
+                        host=target_cfg.host,
+                        port=target_cfg.port,
+                        user=target_cfg.user,
+                        password=target_cfg.password,
+                        database=sanitized,
+                        extra=dict(target_cfg.extra),
+                    ),
+                }
+            new_cfg = _create_server_database(conn, dialect, sanitized, target_cfg)
+            return {
+                "ok": True,
+                "status": "created",
+                "created": True,
+                "database": sanitized,
+                "config": new_cfg,
+            }
+    except Exception as exc:
+        safe_err = _sanitize_msg(str(exc), target_cfg.password)
+        if is_permission_error(exc):
+            return {
+                "ok": False,
+                "status": "permission_denied",
+                "message": (
+                    "Your user cannot create databases on this server. "
+                    "Ask your admin or enter an existing database name."
+                ),
+            }
+        return {"ok": False, "status": "error", "message": safe_err}
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def test_target_connection_optional_db(
+    cfg: ConnectionConfig,
+    target_folder: str | None = None,
+) -> dict[str, Any]:
+    """Test a target connection when the target database name may be empty or not yet created."""
+    dialect = (cfg.db_type or "").strip().lower()
+    db_name = (cfg.database or "").strip()
+
+    if dialect == "sqlite":
+        if not db_name:
+            folder = (target_folder or "").strip() or DEFAULT_TARGET_DATA_DIR
+            return {
+                "ok": True,
+                "tables": [],
+                "database_exists": False,
+                "needs_create_confirmation": True,
+                "fingerprint": None,
+                "message": (
+                    f"Target folder '{folder}' ready. Leave database name empty to use "
+                    "the source database name."
+                ),
+            }
+        db_path = Path(db_name).resolve()
+        if db_path.exists():
+            with get_adapter(ConnectionConfig(db_type="sqlite", database=str(db_path))) as adapter:
+                tables = adapter.list_tables()
+            return {
+                "ok": True,
+                "tables": tables,
+                "database_exists": True,
+                "needs_create_confirmation": False,
+                "fingerprint": None,
+                "message": f"Connected to SQLite target ({len(tables)} table(s) found).",
+            }
+        return {
+            "ok": True,
+            "tables": [],
+            "database_exists": False,
+            "needs_create_confirmation": True,
+            "fingerprint": None,
+            "message": f"SQLite file '{db_path}' does not exist yet and will be created after confirmation.",
+        }
+
+    if dialect == "oracle":
+        service = db_name or (cfg.extra.get("service_name") or "").strip()
+        if not service:
+            return {
+                "ok": False,
+                "tables": [],
+                "database_exists": False,
+                "needs_create_confirmation": False,
+                "fingerprint": None,
+                "message": "Cannot create Oracle database automatically. Ask your DBA for a service or schema.",
+            }
+        with get_adapter(cfg) as adapter:
+            tables = adapter.list_tables()
+        return {
+            "ok": True,
+            "tables": tables,
+            "database_exists": True,
+            "needs_create_confirmation": False,
+            "fingerprint": fetch_server_fingerprint(cfg),
+            "message": f"Connected to Oracle service '{service}' ({len(tables)} table(s) found).",
+        }
+
+    # Server dialects (MySQL, MariaDB, PostgreSQL, SQL Server)
+    if db_name:
+        try:
+            with get_adapter(cfg) as adapter:
+                tables = adapter.list_tables()
+            fp = fetch_server_fingerprint(cfg)
+            return {
+                "ok": True,
+                "tables": tables,
+                "database_exists": True,
+                "needs_create_confirmation": False,
+                "fingerprint": fp,
+                "message": f"Connected to {dialect} database '{db_name}' ({len(tables)} table(s) found).",
+            }
+        except Exception as direct_exc:
+            # Verify whether the server itself is reachable and database simply does not exist yet
+            engine = None
+            try:
+                engine = _admin_engine(cfg, use_maintenance_db=True)
+                with engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                    exists = _database_exists(conn, dialect, db_name)
+                if not exists:
+                    fp = fetch_server_fingerprint(cfg)
+                    return {
+                        "ok": True,
+                        "tables": [],
+                        "database_exists": False,
+                        "needs_create_confirmation": True,
+                        "fingerprint": fp,
+                        "message": (
+                            f"Connected to {dialect} server. Database '{db_name}' does not exist "
+                            "on the target server yet."
+                        ),
+                    }
+            except Exception:
+                pass
+            finally:
+                if engine is not None:
+                    engine.dispose()
+            raise direct_exc
+
+    # Target database name is empty: test server-level connection using maintenance DB
+    engine = None
+    try:
+        engine = _admin_engine(cfg, use_maintenance_db=True)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        fp = fetch_server_fingerprint(cfg)
+        return {
+            "ok": True,
+            "tables": [],
+            "database_exists": False,
+            "needs_create_confirmation": True,
+            "fingerprint": fp,
+            "message": (
+                f"Connected to {dialect} server. Leave target database empty to create a database "
+                "named after the source."
+            ),
+        }
+    finally:
+        if engine is not None:
+            engine.dispose()
 
 
 def provision_sample_database(

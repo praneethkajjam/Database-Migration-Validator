@@ -36,6 +36,11 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         STATE.run_id = None
         STATE.extra_target_tables.clear()
         STATE.created_demo_databases.clear()
+        STATE.server_fingerprints.clear()
+        STATE.target_database_name = None
+        STATE.database_created = False
+        STATE.same_server = False
+        STATE.created_by_app = False
 
 
 def test_static_assets_and_defaults() -> None:
@@ -60,6 +65,7 @@ def test_static_assets_and_defaults() -> None:
     assert "Validate only (no changes)" in resp.text
     assert "Use this to check data that was already migrated, by this app or by another tool." in resp.text
     assert "Extra tables in target" in resp.text
+    assert "Leave empty to create a database with the same name as the source." in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -182,7 +188,7 @@ def test_migrate_validate_retry_results_and_csv(tmp_path: Path) -> None:
     after_retry = client.get("/api/results").json()
     assert after_retry["summary"]["total_tables"] == 9
 
-    # 6. Download CSV report
+    # 6. Download CSV & JSON reports
     csv_resp = client.get("/api/report.csv")
     assert csv_resp.status_code == 200
     assert "text/csv" in csv_resp.headers["content-type"]
@@ -196,8 +202,19 @@ def test_migrate_validate_retry_results_and_csv(tmp_path: Path) -> None:
         "Sample Mismatches",
         "Duration (s)",
         "Error / Notes",
+        "Target Database",
+        "Same Server",
+        "Created By App",
     ]
     assert len(rows) == 10  # header + 9 tables
+
+    json_resp = client.get("/api/report.json")
+    assert json_resp.status_code == 200
+    j_body = json_resp.json()
+    assert j_body["target_database_name"]
+    assert "same_server" in j_body
+    assert "created_by_app" in j_body
+    assert len(j_body["results"]) == 9
 
     # 7. Unknown job_id returns 404
     missing = client.get("/api/migrate/nonexistent-id")
@@ -643,6 +660,305 @@ def test_validate_only_is_strictly_read_only_and_handles_missing_and_extra_table
     assert res_after["run_label"] == "Migrated and validated"
     assert res_after["run_id"] == job_id
     assert res_after["generated_at"]
+
+
+def test_same_server_detection_and_target_plan() -> None:
+    import socket
+
+    from web.sample_data import (
+        detect_same_server,
+        resolve_target_database_plan,
+        sanitize_database_name_for_dialect,
+    )
+
+    # 1. localhost vs 127.0.0.1 vs ::1 vs hostname are the SAME server (regardless of credentials)
+    local_a = ConnectionConfig(
+        db_type="postgres", host="localhost", port=5432, user="alice", password="pw1", database="orders"
+    )
+    local_b = ConnectionConfig(
+        db_type="postgres", host="127.0.0.1", port=5432, user="bob", password="pw2", database=""
+    )
+    local_v6 = ConnectionConfig(
+        db_type="postgresql", host="::1", port=5432, user="charlie", password="pw3", database="Orders"
+    )
+    local_hostname = ConnectionConfig(
+        db_type="postgres", host=socket.gethostname(), port=5432, user="dave", password="pw4", database=""
+    )
+    assert detect_same_server(local_a, local_b)["same_server"] is True
+    assert detect_same_server(local_a, local_v6)["same_server"] is True
+    assert detect_same_server(local_a, local_hostname)["same_server"] is True
+
+    # 2. Different ports on localhost are DIFFERENT servers (e.g. two Docker containers)
+    other_port = ConnectionConfig(
+        db_type="postgres", host="localhost", port=5433, user="alice", password="pw1", database=""
+    )
+    assert detect_same_server(local_a, other_port)["same_server"] is False
+
+    # 3. Remote different server + empty target name -> uses source DB name (not _migrated)
+    remote_tgt = ConnectionConfig(
+        db_type="postgres", host="db2.example.invalid", port=5432, user="tgt_u", password="pw", database=""
+    )
+    client = TestClient(app)
+    plan_diff = client.post(
+        "/api/target-plan",
+        json={
+            "source": {"db_type": "postgres", "host": "localhost", "port": 5432, "user": "alice", "database": "AppOrders"},
+            "target": {"db_type": "postgres", "host": "db2.example.invalid", "port": 5432, "user": "bob", "database": ""},
+        },
+    ).json()
+    assert plan_diff["same_server"] is False
+    assert plan_diff["blocked"] is False
+    assert plan_diff["target_database_name"] == "apporders"  # lowercase for Postgres
+    assert plan_diff["sanitized_changed"] is True
+
+    # 4. Same server (different credentials) + same DB name (case-insensitive) -> blocked!
+    plan_same_db = resolve_target_database_plan(local_a, local_v6)
+    assert plan_same_db["same_server"] is True
+    assert plan_same_db["blocked"] is True
+    assert "Source and target would be the same database" in plan_same_db["block_reason"]
+
+    # 5. Same server + empty target name -> auto-suggest <source>_migrated
+    plan_auto = resolve_target_database_plan(local_a, local_b)
+    assert plan_auto["same_server"] is True
+    assert plan_auto["blocked"] is False
+    assert plan_auto["auto_renamed"] is True
+    assert plan_auto["target_database_name"] == "orders_migrated"
+
+    # 6. Sanitization: reserved names & length limits
+    res_pg, changed_pg, _ = sanitize_database_name_for_dialect("postgres", "postgres")
+    assert res_pg == "postgres_db"
+    assert changed_pg is True
+
+    long_name = "A" * 80
+    res_len, _, _ = sanitize_database_name_for_dialect("postgres", long_name)
+    assert len(res_len) == 63
+    assert res_len == res_len.lower()
+
+    # 7. Oracle cannot auto-create without a service name
+    plan_ora = resolve_target_database_plan(
+        local_a,
+        ConnectionConfig(db_type="oracle", host="oracle.example.invalid", port=1521, user="u", database=""),
+    )
+    assert plan_ora["blocked"] is True
+    assert "Cannot create Oracle database automatically" in plan_ora["block_reason"]
+
+
+def test_sqlite_optional_target_same_file_block_and_skip_replace(tmp_path: Path) -> None:
+    src_db = tmp_path / "OrdersSource.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(src_db)), include_problematic=False)
+    client = TestClient(app)
+
+    # 1. Target SQLite test-connection with EMPTY database path
+    tc_resp = client.post(
+        "/api/test-connection",
+        json={
+            "role": "target",
+            "db_type": "sqlite",
+            "database": "",
+            "target_folder": "data",
+            "peer": {"role": "source", "db_type": "sqlite", "database": str(src_db)},
+        },
+    )
+    assert tc_resp.status_code == 200
+    tc_body = tc_resp.json()
+    assert tc_body["ok"] is True
+    assert tc_body["database_created"] is False
+    assert tc_body["same_server"] is False
+    assert tc_body["target_database_name"].endswith("OrdersSource.db")
+
+    # 2. Same SQLite file as source MUST be blocked
+    blocked_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(src_db)},
+        },
+    )
+    assert blocked_resp.status_code == 400
+    assert "same database" in blocked_resp.json()["detail"].lower()
+
+    # 3. confirm_create=False gates creation before proceeding
+    gate_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": ""},
+            "target_folder": "data",
+            "confirm_create": False,
+        },
+    )
+    assert gate_resp.status_code == 409
+
+    # 4. Empty SQLite target with confirm_create=True creates data/OrdersSource.db
+    mig_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": ""},
+            "target_folder": "data",
+            "confirm_create": True,
+        },
+    )
+    assert mig_resp.status_code == 200
+    m_body = mig_resp.json()
+    assert m_body["database_created"] is True
+    assert m_body["created_by_app"] is True
+    assert m_body["same_server"] is False
+    expected_tgt = (tmp_path / "data" / "OrdersSource.db").resolve()
+    assert Path(m_body["target_database_name"]).resolve() == expected_tgt
+    job_id = m_body["job_id"]
+    for _ in range(40):
+        p = client.get(f"/api/migrate/{job_id}").json()
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert expected_tgt.exists()
+
+    results = client.get("/api/results").json()
+    assert results["created_by_app"] is True
+    assert results["database_created"] is True
+    assert results["same_server"] is False
+    assert Path(results["target_database_name"]).resolve() == expected_tgt
+
+    # 5. If source itself is inside data/OrdersSource.db and target path is empty -> auto-suggest _migrated
+    plan_same_sqlite_dir = client.post(
+        "/api/target-plan",
+        json={
+            "source": {"db_type": "sqlite", "database": str(expected_tgt)},
+            "target": {"db_type": "sqlite", "database": ""},
+            "target_folder": "data",
+        },
+    ).json()
+    assert plan_same_sqlite_dir["blocked"] is False
+    assert plan_same_sqlite_dir["auto_renamed"] is True
+    assert plan_same_sqlite_dir["target_database_name"].endswith("OrdersSource_migrated.db")
+
+    # 6. Existing table policy: "skip" leaves pre-existing target table intact; "replace" overwrites it
+    import sqlite3
+
+    partial_tgt = tmp_path / "partial_existing.db"
+    with sqlite3.connect(partial_tgt) as conn:
+        conn.execute("CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("CREATE TABLE extra_custom (x INTEGER)")
+        conn.commit()
+
+    skip_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(partial_tgt)},
+            "selected_tables": ["departments"],
+            "existing_table_policy": "skip",
+        },
+    )
+    assert skip_resp.status_code == 200
+    skip_job = skip_resp.json()["job_id"]
+    for _ in range(40):
+        p = client.get(f"/api/migrate/{skip_job}").json()
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    with sqlite3.connect(partial_tgt) as conn:
+        cnt = conn.execute("SELECT COUNT(*) FROM departments").fetchone()[0]
+        extra_cnt = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='extra_custom'"
+        ).fetchone()[0]
+    assert cnt == 0  # Skipped!
+    assert extra_cnt == 1
+
+    replace_resp = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(partial_tgt)},
+            "selected_tables": ["departments"],
+            "existing_table_policy": "replace",
+        },
+    )
+    assert replace_resp.status_code == 200
+    rep_job = replace_resp.json()["job_id"]
+    for _ in range(40):
+        p = client.get(f"/api/migrate/{rep_job}").json()
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    with sqlite3.connect(partial_tgt) as conn:
+        cnt_after = conn.execute("SELECT COUNT(*) FROM departments").fetchone()[0]
+    assert cnt_after > 0
+
+
+def test_optional_target_db_creation_on_docker_postgres_if_running() -> None:
+    import os
+    from sqlalchemy import create_engine, text
+
+    pg_host = os.getenv("TEST_POSTGRES_HOST", "localhost")
+    pg_port = int(os.getenv("TEST_POSTGRES_PORT", "5432"))
+    pg_user = os.getenv("TEST_POSTGRES_USER", "migrator")
+    pg_pass = os.getenv("TEST_POSTGRES_PASSWORD", "migrator123")
+    src_db_name = "test_src_pg_opt"
+
+    try:
+        eng = create_engine(
+            f"postgresql+psycopg2://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/postgres",
+            isolation_level="AUTOCOMMIT",
+        )
+        with eng.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}"'))
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}_migrated"'))
+            conn.execute(text(f'CREATE DATABASE "{src_db_name}"'))
+    except Exception:
+        pytest.skip("PostgreSQL container not reachable on localhost:5432")
+
+    try:
+        seed_database(
+            ConnectionConfig(
+                db_type="postgres", host=pg_host, port=pg_port, user=pg_user, password=pg_pass, database=src_db_name
+            ),
+            include_problematic=False,
+        )
+        client = TestClient(app)
+        resp = client.post(
+            "/api/migrate",
+            json={
+                "source": {
+                    "db_type": "postgres",
+                    "host": pg_host,
+                    "port": pg_port,
+                    "user": pg_user,
+                    "password": pg_pass,
+                    "database": src_db_name,
+                },
+                "target": {
+                    "db_type": "postgres",
+                    "host": "127.0.0.1",
+                    "port": pg_port,
+                    "user": pg_user,
+                    "password": pg_pass,
+                    "database": "",
+                },
+                "selected_tables": ["departments"],
+                "confirm_create": True,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["same_server"] is True
+        assert body["database_created"] is True
+        assert body["target_database_name"] == f"{src_db_name}_migrated"
+        job_id = body["job_id"]
+        for _ in range(60):
+            p = client.get(f"/api/migrate/{job_id}").json()
+            if p["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+        assert p["status"] == "completed"
+    finally:
+        with eng.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}_migrated"'))
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}"'))
+        eng.dispose()
 
 
 

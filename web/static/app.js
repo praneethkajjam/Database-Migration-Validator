@@ -17,6 +17,8 @@
     sourceTestedOk: false,
     targetTestedOk: false,
     latestPayload: null,
+    latestTargetPlan: null,
+    planDebounceTimer: null,
     donutChart: null,
     barChart: null,
     pollTimer: null,
@@ -85,7 +87,9 @@
     confirmModal: document.getElementById("confirm-modal"),
     confirmModalTitle: document.getElementById("confirm-modal-title"),
     confirmModalBody: document.getElementById("confirm-modal-body"),
+    confirmModalExtra: document.getElementById("confirm-modal-extra"),
     btnConfirmCancel: document.getElementById("btn-confirm-cancel"),
+    btnConfirmAlt: document.getElementById("btn-confirm-alt"),
     btnConfirmOk: document.getElementById("btn-confirm-ok"),
 
     // Mode 1 / Sidebar DB inputs
@@ -105,12 +109,18 @@
     targetSqliteFields: document.getElementById("target-sqlite-fields"),
     targetNetworkFields: document.getElementById("target-network-fields"),
     targetSqlitePath: document.getElementById("target-sqlite-path"),
+    targetSqliteFolder: document.getElementById("target-sqlite-folder"),
     targetHost: document.getElementById("target-host"),
     targetPort: document.getElementById("target-port"),
     targetUser: document.getElementById("target-user"),
     targetPassword: document.getElementById("target-password"),
     targetDatabase: document.getElementById("target-database"),
     targetDatabaseLabel: document.getElementById("target-database-label"),
+    targetDbHelper: document.getElementById("target-db-helper"),
+    targetPlanBox: document.getElementById("target-plan-box"),
+    sameServerBadge: document.getElementById("same-server-badge"),
+    targetPlanPreview: document.getElementById("target-plan-preview"),
+    targetPlanNotice: document.getElementById("target-plan-notice"),
     targetConnStatus: document.getElementById("target-conn-status"),
 
     btnTestSource: document.getElementById("btn-test-source"),
@@ -141,6 +151,9 @@
 
     runProvenanceBanner: document.getElementById("run-provenance-banner"),
     provenanceLabel: document.getElementById("provenance-label"),
+    provenanceTargetDb: document.getElementById("provenance-target-db"),
+    provenanceSameServer: document.getElementById("provenance-same-server"),
+    provenanceCreatedBadge: document.getElementById("provenance-created-badge"),
     provenanceMeta: document.getElementById("provenance-meta"),
     extraTargetTablesCard: document.getElementById("extra-target-tables-card"),
     extraTargetTablesList: document.getElementById("extra-target-tables-list"),
@@ -219,13 +232,17 @@
     const dbType = (isSource ? els.sourceDbType : els.targetDbType).value;
     if (!dbType) return false;
     if (dbType === "sqlite") {
-      const pathVal = (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value.trim();
-      return pathVal.length > 0;
+      if (!isSource) return true; // Target SQLite path is optional (defaults to data/<source>.db)
+      return els.sourceSqlitePath.value.trim().length > 0;
     }
     const hostVal = (isSource ? els.sourceHost : els.targetHost).value.trim();
     const portVal = (isSource ? els.sourcePort : els.targetPort).value.trim();
     const userVal = (isSource ? els.sourceUser : els.targetUser).value.trim();
     const dbVal = (isSource ? els.sourceDatabase : els.targetDatabase).value.trim();
+    if (!isSource) {
+      // Target DB name / service name can be checked via Test Connection
+      return hostVal.length > 0 && /^\d+$/.test(portVal) && userVal.length > 0;
+    }
     return (
       hostVal.length > 0 &&
       /^\d+$/.test(portVal) &&
@@ -268,6 +285,12 @@
     els.btnCreateEmptyTarget.disabled = state.busy || !targetReady;
   }
 
+  function updateMigrateActionState() {
+    if (!els.btnRunMigration) return;
+    const blocked = Boolean(state.latestTargetPlan && state.latestTargetPlan.blocked);
+    els.btnRunMigration.disabled = state.busy || blocked;
+  }
+
   function setBusy(isBusy) {
     state.busy = isBusy;
     const controls = [
@@ -283,12 +306,14 @@
     updateTestButtonState("source");
     updateTestButtonState("target");
     updateValidateOnlyButtonState();
+    updateMigrateActionState();
     updateMode2Buttons();
   }
 
   function resetSidebarForms() {
     state.sourceTestedOk = false;
     state.targetTestedOk = false;
+    state.latestTargetPlan = null;
     ["source", "target"].forEach((prefix) => {
       const isSource = prefix === "source";
       (isSource ? els.sourceDbType : els.targetDbType).value = "";
@@ -302,10 +327,13 @@
       (isSource ? els.sourceNetworkFields : els.targetNetworkFields).classList.add("hidden");
       (isSource ? els.sourceConnStatus : els.targetConnStatus).classList.add("hidden");
     });
+    if (els.targetSqliteFolder) els.targetSqliteFolder.value = "data";
+    if (els.targetPlanBox) els.targetPlanBox.classList.add("hidden");
     renderTablesChecklist([]);
     updateTestButtonState("source");
     updateTestButtonState("target");
     updateValidateOnlyButtonState();
+    updateMigrateActionState();
   }
 
   function resetMode2Forms() {
@@ -467,7 +495,17 @@
     } else {
       sqliteBox.classList.add("hidden");
       netBox.classList.remove("hidden");
-      dbLabel.textContent = dbType === "oracle" ? "Service name" : "Database name";
+      if (prefix === "target") {
+        dbLabel.textContent = dbType === "oracle" ? "Service name" : "Database name (optional)";
+        if (els.targetDbHelper) {
+          els.targetDbHelper.textContent =
+            dbType === "oracle"
+              ? "Cannot create Oracle database automatically. Ask your DBA for a service or schema."
+              : "Leave empty to create a database with the same name as the source.";
+        }
+      } else {
+        dbLabel.textContent = dbType === "oracle" ? "Service name" : "Database name";
+      }
       const defaultPort = state.defaultPorts[dbType];
       const currentPort = portInput.value.trim();
       const knownDefaultPorts = Object.values(state.defaultPorts).map(String);
@@ -488,6 +526,12 @@
     }
     updateTestButtonState(prefix);
     updateValidateOnlyButtonState();
+    scheduleTargetPlanRefresh();
+  }
+
+  function readTargetFolder() {
+    if (!els.targetSqliteFolder) return "data";
+    return els.targetSqliteFolder.value.trim() || "data";
   }
 
   function readConnectionConfig(prefix) {
@@ -498,6 +542,7 @@
         role: prefix,
         db_type: "sqlite",
         database: (isSource ? els.sourceSqlitePath : els.targetSqlitePath).value.trim(),
+        ...(isSource ? {} : { target_folder: readTargetFolder() }),
       };
     }
     const portVal = (isSource ? els.sourcePort : els.targetPort).value.trim();
@@ -509,6 +554,7 @@
       user: (isSource ? els.sourceUser : els.targetUser).value,
       password: (isSource ? els.sourcePassword : els.targetPassword).value,
       database: (isSource ? els.sourceDatabase : els.targetDatabase).value.trim(),
+      ...(isSource ? {} : { target_folder: readTargetFolder() }),
     };
   }
 
@@ -580,8 +626,101 @@
     box.classList.add(ok ? "ok" : "err");
   }
 
+  function renderTargetPlan(plan) {
+    state.latestTargetPlan = plan || null;
+    if (!els.targetPlanBox) return;
+    if (!plan || (!els.sourceDbType.value || !els.targetDbType.value)) {
+      els.targetPlanBox.classList.add("hidden");
+      updateMigrateActionState();
+      return;
+    }
+
+    els.targetPlanBox.classList.remove("hidden");
+
+    if (els.sameServerBadge) {
+      els.sameServerBadge.classList.remove("hidden", "server-badge-same", "server-badge-diff");
+      if (plan.same_server) {
+        els.sameServerBadge.textContent = "Same server";
+        els.sameServerBadge.classList.add("server-badge-same");
+      } else {
+        els.sameServerBadge.textContent = "Different servers";
+        els.sameServerBadge.classList.add("server-badge-diff");
+      }
+    }
+
+    if (els.targetPlanPreview) {
+      if (plan.preview_text) {
+        els.targetPlanPreview.textContent = plan.preview_text;
+        els.targetPlanPreview.classList.remove("hidden");
+      } else {
+        els.targetPlanPreview.classList.add("hidden");
+      }
+    }
+
+    if (els.targetPlanNotice) {
+      let noticeMsg = "";
+      let isErr = false;
+      if (plan.blocked && plan.block_reason) {
+        noticeMsg = plan.block_reason;
+        isErr = true;
+      } else if (plan.auto_renamed && plan.auto_rename_reason) {
+        noticeMsg = plan.auto_rename_reason;
+      } else if (plan.sanitized_changed) {
+        noticeMsg = `Sanitized database name: '${plan.target_database_name}' (${plan.sanitize_reason || "adjusted for target type"}). You can edit the target name above.`;
+      } else if (plan.server_check_error) {
+        noticeMsg = `Could not inspect target server yet: ${plan.server_check_error}`;
+      }
+      if (noticeMsg) {
+        els.targetPlanNotice.textContent = noticeMsg;
+        els.targetPlanNotice.classList.remove("hidden", "target-notice-warn", "target-notice-err");
+        els.targetPlanNotice.classList.add(isErr ? "target-notice-err" : "target-notice-warn");
+      } else {
+        els.targetPlanNotice.classList.add("hidden");
+      }
+    }
+
+    updateMigrateActionState();
+  }
+
+  async function refreshTargetPlan() {
+    if (!els.sourceDbType.value || !els.targetDbType.value) {
+      renderTargetPlan(null);
+      return null;
+    }
+    try {
+      const res = await fetch("/api/target-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: readConnectionConfig("source"),
+          target: readConnectionConfig("target"),
+          target_folder: readTargetFolder(),
+        }),
+      });
+      if (!res.ok) return null;
+      const plan = await res.json();
+      renderTargetPlan(plan);
+      return plan;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function scheduleTargetPlanRefresh() {
+    if (state.planDebounceTimer) {
+      clearTimeout(state.planDebounceTimer);
+    }
+    state.planDebounceTimer = setTimeout(() => {
+      refreshTargetPlan();
+    }, 220);
+  }
+
   async function testSingleConnection(prefix) {
     const cfg = readConnectionConfig(prefix);
+    const peerPrefix = prefix === "source" ? "target" : "source";
+    if (els[peerPrefix === "source" ? "sourceDbType" : "targetDbType"].value) {
+      cfg.peer = readConnectionConfig(peerPrefix);
+    }
     const res = await fetch("/api/test-connection", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -597,6 +736,12 @@
       }
     } else {
       state.targetTestedOk = ok;
+      if (data.target_plan) {
+        renderTargetPlan(data.target_plan);
+      }
+    }
+    if (!data.target_plan) {
+      await refreshTargetPlan();
     }
     updateValidateOnlyButtonState();
     return data;
@@ -725,12 +870,94 @@
       showGlobalAlert("Please select at least one table to migrate.");
       return;
     }
+
+    let confirmCreate = true;
+    let existingTablePolicy = "replace";
+    const srcCfg = readConnectionConfig("source");
+    const tgtCfg = readConnectionConfig("target");
+    const tgtFolder = readTargetFolder();
+
+    if (!retryOnly) {
+      const plan = await refreshTargetPlan();
+      if (plan && plan.blocked) {
+        showGlobalAlert(plan.block_reason || "Source and target cannot be the same database.");
+        return;
+      }
+
+      if (plan && !plan.exists) {
+        const promptMsg = plan.target_name_was_empty
+          ? `${plan.preview_text}. Create this target database and start migrating?`
+          : `Database "${plan.target_database_name}" does not exist on the target server. Create it?`;
+        const createdOk = await openConfirmModal(
+          "Create target database?",
+          promptMsg,
+          "Create database"
+        );
+        if (!createdOk) return;
+        confirmCreate = true;
+      } else if (plan && plan.exists) {
+        if (plan.target_name_was_empty) {
+          const altText = plan.suggested_alternative
+            ? ` Suggested alternative name: ${plan.suggested_alternative}.`
+            : "";
+          const choice = await openConfirmModal(
+            "Target database already exists",
+            `Target database "${plan.target_database_name}" already exists.${altText}`,
+            "Use existing database",
+            {
+              altLabel: "Enter a different name",
+              returnChoice: true,
+            }
+          );
+          if (choice === "cancel") return;
+          if (choice === "alt") {
+            if (tgtCfg.db_type === "sqlite") {
+              if (plan.suggested_alternative) els.targetSqlitePath.value = plan.suggested_alternative;
+              els.targetSqlitePath.focus();
+            } else {
+              if (plan.suggested_alternative) els.targetDatabase.value = plan.suggested_alternative;
+              els.targetDatabase.focus();
+            }
+            await refreshTargetPlan();
+            return;
+          }
+        }
+
+        const existingList = Array.isArray(plan.existing_tables) ? plan.existing_tables : [];
+        const existingLower = new Set(existingList.map((t) => t.toLowerCase()));
+        const requestedList = selectedTables && selectedTables.length
+          ? selectedTables
+          : state.availableTables;
+        const overlapping = requestedList.length
+          ? requestedList.filter((t) => existingLower.has(t.toLowerCase()))
+          : existingList;
+
+        if (overlapping.length > 0) {
+          const tblChoice = await openConfirmModal(
+            "Existing tables in target database",
+            `Target database "${plan.target_database_name}" already contains ${overlapping.length} matching table(s). Choose whether to skip or replace them:`,
+            "Replace those tables",
+            {
+              altLabel: "Skip existing tables",
+              extraText: `Tables: ${overlapping.join(", ")}`,
+              returnChoice: true,
+            }
+          );
+          if (tblChoice === "cancel") return;
+          existingTablePolicy = tblChoice === "alt" ? "skip" : "replace";
+        }
+      }
+    }
+
     setBusy(true);
     const payload = {
-      source: readConnectionConfig("source"),
-      target: readConnectionConfig("target"),
+      source: srcCfg,
+      target: tgtCfg,
       selected_tables: selectedTables,
       batch_size: Number(els.batchSize.value) || 1000,
+      target_folder: tgtFolder,
+      confirm_create: confirmCreate,
+      existing_table_policy: existingTablePolicy,
     };
 
     try {
@@ -846,6 +1073,21 @@
         "validated-only",
         payload.run_mode === "validated_only"
       );
+      if (els.provenanceTargetDb) {
+        if (payload.target_database_name) {
+          els.provenanceTargetDb.textContent = `Target database: ${payload.target_database_name}`;
+          els.provenanceTargetDb.classList.remove("hidden");
+        } else {
+          els.provenanceTargetDb.classList.add("hidden");
+        }
+      }
+      if (els.provenanceSameServer) {
+        els.provenanceSameServer.textContent = `Same server: ${payload.same_server ? "yes" : "no"}`;
+        els.provenanceSameServer.classList.remove("hidden");
+      }
+      if (els.provenanceCreatedBadge) {
+        els.provenanceCreatedBadge.classList.toggle("hidden", !payload.created_by_app);
+      }
       const tsDisplay = payload.generated_at
         ? new Date(payload.generated_at).toLocaleString()
         : "";
@@ -1134,24 +1376,45 @@
     });
   }
 
-  function openConfirmModal(title, message, okLabel = "Confirm") {
+  function openConfirmModal(title, message, okLabel = "Confirm", options = {}) {
     return new Promise((resolve) => {
+      const { altLabel = "", extraText = "", returnChoice = false } = options || {};
       els.confirmModalTitle.textContent = title;
       els.confirmModalBody.textContent = message;
       els.btnConfirmOk.textContent = okLabel;
+      if (els.confirmModalExtra) {
+        if (extraText) {
+          els.confirmModalExtra.textContent = extraText;
+          els.confirmModalExtra.classList.remove("hidden");
+        } else {
+          els.confirmModalExtra.textContent = "";
+          els.confirmModalExtra.classList.add("hidden");
+        }
+      }
+      if (els.btnConfirmAlt) {
+        if (altLabel) {
+          els.btnConfirmAlt.textContent = altLabel;
+          els.btnConfirmAlt.classList.remove("hidden");
+        } else {
+          els.btnConfirmAlt.classList.add("hidden");
+        }
+      }
       els.confirmModal.classList.remove("hidden");
 
-      const cleanup = (result) => {
+      const cleanup = (choice) => {
         els.confirmModal.classList.add("hidden");
         els.btnConfirmOk.removeEventListener("click", onOk);
         els.btnConfirmCancel.removeEventListener("click", onCancel);
-        resolve(result);
+        if (els.btnConfirmAlt) els.btnConfirmAlt.removeEventListener("click", onAlt);
+        resolve(returnChoice ? choice : choice === "ok");
       };
-      const onOk = () => cleanup(true);
-      const onCancel = () => cleanup(false);
+      const onOk = () => cleanup("ok");
+      const onAlt = () => cleanup("alt");
+      const onCancel = () => cleanup("cancel");
 
       els.btnConfirmOk.addEventListener("click", onOk);
       els.btnConfirmCancel.addEventListener("click", onCancel);
+      if (els.btnConfirmAlt) els.btnConfirmAlt.addEventListener("click", onAlt);
     });
   }
 
@@ -1451,21 +1714,24 @@
         state.sourceTestedOk = false;
         updateTestButtonState("source");
         updateValidateOnlyButtonState();
+        scheduleTargetPlanRefresh();
       });
     });
 
     [
       els.targetSqlitePath,
+      els.targetSqliteFolder,
       els.targetHost,
       els.targetPort,
       els.targetUser,
       els.targetPassword,
       els.targetDatabase,
-    ].forEach((input) => {
+    ].filter(Boolean).forEach((input) => {
       input.addEventListener("input", () => {
         state.targetTestedOk = false;
         updateTestButtonState("target");
         updateValidateOnlyButtonState();
+        scheduleTargetPlanRefresh();
       });
     });
 

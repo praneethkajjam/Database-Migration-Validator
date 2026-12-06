@@ -151,8 +151,13 @@
           </div>
           <div id="target-sqlite-fields" class="sqlite-fields hidden">
             <div class="form-group">
-              <label for="target-sqlite-path">Target SQLite Path</label>
-              <input type="text" id="target-sqlite-path" class="input" placeholder="Enter SQLite file path" />
+              <label for="target-sqlite-path">Target SQLite Path (optional)</label>
+              <input type="text" id="target-sqlite-path" class="input" placeholder="Leave empty to use source database name" />
+              <p class="action-helper">Leave empty to create a database with the same name as the source.</p>
+            </div>
+            <div class="form-group">
+              <label for="target-sqlite-folder">Target folder (when path is empty)</label>
+              <input type="text" id="target-sqlite-folder" class="input" value="data" placeholder="data" />
             </div>
           </div>
           <div id="target-network-fields" class="network-fields hidden">
@@ -177,9 +182,17 @@
               </div>
             </div>
             <div class="form-group">
-              <label for="target-database" id="target-database-label">Database name</label>
-              <input type="text" id="target-database" class="input" />
+              <label for="target-database" id="target-database-label">Database name (optional)</label>
+              <input type="text" id="target-database" class="input" placeholder="Optional — uses source name if empty" />
+              <p class="action-helper" id="target-db-helper">Leave empty to create a database with the same name as the source.</p>
             </div>
+          </div>
+          <div id="target-plan-box" class="target-plan-box hidden">
+            <div class="target-plan-row">
+              <span id="same-server-badge" class="server-badge hidden"></span>
+              <span id="target-plan-preview" class="target-preview hidden"></span>
+            </div>
+            <p id="target-plan-notice" class="target-notice hidden"></p>
           </div>
           <div id="target-conn-status" class="conn-status hidden"></div>
         </section>
@@ -475,6 +488,9 @@
           <!-- Run Provenance Label -->
           <div class="run-provenance-bar hidden" id="run-provenance-banner">
             <span class="provenance-badge" id="provenance-label">Migrated and validated</span>
+            <span class="provenance-badge provenance-sub hidden" id="provenance-target-db"></span>
+            <span class="provenance-badge provenance-sub hidden" id="provenance-same-server"></span>
+            <span class="provenance-badge provenance-created hidden" id="provenance-created-badge">Created by this app</span>
             <span class="provenance-meta" id="provenance-meta"></span>
           </div>
 
@@ -641,13 +657,15 @@
     </div>
   </div>
 
-  <!-- Confirmation Modal (Mode 2 create / replace / cleanup) -->
+  <!-- Confirmation Modal (Mode 1 & Mode 2 confirmations) -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
     <div class="modal-card">
       <h3 id="confirm-modal-title">Confirm Action</h3>
       <p id="confirm-modal-body"></p>
+      <div id="confirm-modal-extra" class="modal-extra hidden"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" id="btn-confirm-cancel">Cancel</button>
+        <button type="button" class="btn btn-secondary hidden" id="btn-confirm-alt">Alternative</button>
         <button type="button" class="btn btn-primary" id="btn-confirm-ok">Confirm</button>
       </div>
     </div>

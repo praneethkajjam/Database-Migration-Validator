@@ -41,11 +41,16 @@ from web.sample_data import (  # noqa: E402
     DEMO_FAILED_EXPLANATION,
     build_manual_check_info,
     create_demo_databases,
+    create_empty_target_database,
+    detect_same_server,
     drop_demo_database,
+    fetch_server_fingerprint,
     generate_sample_data_sql,
     inspect_database_tables,
     provision_sample_database,
     reset_demo_directory,
+    resolve_target_database_plan,
+    test_target_connection_optional_db,
 )
 
 load_dotenv()
@@ -85,6 +90,8 @@ class ConnectionPayload(BaseModel):
     password: str = ""
     database: str = ""
     role: str | None = None
+    target_folder: str | None = None
+    peer: "ConnectionPayload | None" = None
 
     @field_validator("port", mode="before")
     @classmethod
@@ -124,6 +131,14 @@ def _sanitize_secret(text: str, *secrets: str) -> str:
     return cleaned
 
 
+class TargetPlanRequest(BaseModel):
+    """Request body for resolving optional target DB naming & same-server collision checks."""
+
+    source: ConnectionPayload
+    target: ConnectionPayload
+    target_folder: str | None = None
+
+
 class MigrateRequest(BaseModel):
     """Request body for starting a migration or retry job."""
 
@@ -131,6 +146,9 @@ class MigrateRequest(BaseModel):
     target: ConnectionPayload | None = None
     selected_tables: list[str] | None = None
     batch_size: int = Field(default=1000, ge=50, le=50000)
+    target_folder: str | None = None
+    confirm_create: bool | None = None
+    existing_table_policy: str = "replace"  # "replace" | "skip"
 
 
 class ValidateRequest(BaseModel):
@@ -171,6 +189,11 @@ class _AppState:
         self.run_id: str | None = None
         self.extra_target_tables: list[str] = []
         self.created_demo_databases: list[dict[str, Any]] = []
+        self.server_fingerprints: dict[tuple[str, str, int | None], dict[str, Any]] = {}
+        self.target_database_name: str | None = None
+        self.database_created: bool = False
+        self.same_server: bool = False
+        self.created_by_app: bool = False
 
 
 STATE = _AppState()
@@ -240,6 +263,25 @@ def _compute_extra_target_tables(src: Any, tgt: Any) -> list[str]:
         return []
 
 
+def _fingerprint_key(cfg: ConnectionConfig) -> tuple[str, str, int | None]:
+    dialect = (cfg.db_type or "").strip().lower()
+    host = (cfg.host or "").strip().lower() or "localhost"
+    port = cfg.port or DEFAULT_PORTS.get(dialect)
+    return (dialect, host, port)
+
+
+def _store_fingerprint(cfg: ConnectionConfig, fp: dict[str, Any] | None) -> None:
+    if not fp:
+        return
+    with STATE.lock:
+        STATE.server_fingerprints[_fingerprint_key(cfg)] = fp
+
+
+def _get_cached_fingerprint(cfg: ConnectionConfig) -> dict[str, Any] | None:
+    with STATE.lock:
+        return STATE.server_fingerprints.get(_fingerprint_key(cfg))
+
+
 def _build_results_payload(
     val_results: list[TableValidationResult],
     mig_results: list[TableMigrationResult],
@@ -250,6 +292,10 @@ def _build_results_payload(
     run_mode: str | None = None,
     run_id: str | None = None,
     extra_target_tables: list[str] | None = None,
+    target_database_name: str | None = None,
+    database_created: bool = False,
+    same_server: bool = False,
+    created_by_app: bool = False,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -286,6 +332,7 @@ def _build_results_payload(
         else ("Validated only" if run_mode == "validated_only" else "")
     )
 
+    resolved_tgt_name = target_database_name or (tgt_cfg.database if tgt_cfg else None)
     return {
         "has_results": total_tables > 0,
         "is_demo": is_demo,
@@ -294,6 +341,10 @@ def _build_results_payload(
         "run_id": run_id,
         "generated_at": generated_at,
         "extra_target_tables": list(extra_target_tables or []),
+        "target_database_name": resolved_tgt_name,
+        "database_created": bool(database_created),
+        "same_server": bool(same_server),
+        "created_by_app": bool(created_by_app),
         "summary": {
             "total_tables": total_tables,
             "transferred_correctly": correct_count,
@@ -333,6 +384,10 @@ def _run_migration_job(
     selected_tables: list[str] | None,
     batch_size: int,
     retry_failed_only: bool,
+    existing_table_policy: str = "replace",
+    target_database_name: str | None = None,
+    database_created: bool = False,
+    same_server: bool = False,
 ) -> None:
     def _on_progress(done: int, total: int, tbl: str, state: str) -> None:
         pct = int((done / max(total, 1)) * 75) if total > 0 else 0
@@ -349,12 +404,26 @@ def _run_migration_job(
 
     try:
         with get_adapter(source_cfg) as src, get_adapter(target_cfg) as tgt:
-            engine = MigrationEngine(src, tgt, batch_size=batch_size)
-            mig_results = engine.migrate(
-                selected_tables=selected_tables if selected_tables else None,
-                retry_failed_only=retry_failed_only,
-                progress_callback=_on_progress,
-            )
+            policy = (existing_table_policy or "replace").strip().lower()
+            requested_tables = selected_tables if selected_tables else None
+            tables_to_migrate = requested_tables
+            val_tables_override: list[str] | None = None
+
+            if not retry_failed_only and policy == "skip":
+                all_source = requested_tables or src.list_tables()
+                existing_tgt_lower = {t.lower() for t in tgt.list_tables()}
+                tables_to_migrate = [t for t in all_source if t.lower() not in existing_tgt_lower]
+                val_tables_override = list(all_source)
+
+            if not retry_failed_only and policy == "skip" and tables_to_migrate == []:
+                mig_results = []
+            else:
+                engine = MigrationEngine(src, tgt, batch_size=batch_size)
+                mig_results = engine.migrate(
+                    selected_tables=tables_to_migrate,
+                    retry_failed_only=retry_failed_only,
+                    progress_callback=_on_progress,
+                )
 
             if retry_failed_only and not mig_results:
                 _update_job(
@@ -381,11 +450,12 @@ def _run_migration_job(
             )
 
             validator = MigrationValidator(src, tgt)
-            val_tables = (
-                [r.table_name for r in mig_results]
-                if mig_results
-                else (selected_tables if selected_tables else None)
-            )
+            if val_tables_override is not None:
+                val_tables = val_tables_override
+            elif mig_results:
+                val_tables = [r.table_name for r in mig_results]
+            else:
+                val_tables = selected_tables if selected_tables else None
             val_results = _normalize_validation_results(validator.validate_all(val_tables))
             extra_tables = _compute_extra_target_tables(src, tgt)
 
@@ -401,11 +471,19 @@ def _run_migration_job(
             else:
                 STATE.migration_results = mig_results
                 STATE.validation_results = val_results
+            STATE.last_source = source_cfg
+            STATE.last_target = target_cfg
             STATE.generated_at = now_iso
             STATE.is_demo = False
             STATE.run_mode = "migrated_and_validated"
             STATE.run_id = job_id
             STATE.extra_target_tables = extra_tables
+            if target_database_name is not None:
+                STATE.target_database_name = target_database_name
+            if not retry_failed_only:
+                STATE.database_created = bool(database_created)
+                STATE.created_by_app = bool(database_created)
+            STATE.same_server = bool(same_server)
 
         _update_job(
             job_id,
@@ -435,6 +513,70 @@ def _start_migration_job(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
+
+    database_created = False
+    same_server = False
+    resolved_tgt_name = (tgt_cfg.database or "").strip()
+
+    if not retry_failed_only:
+        src_fp = _get_cached_fingerprint(src_cfg) or fetch_server_fingerprint(src_cfg)
+        tgt_fp = _get_cached_fingerprint(tgt_cfg) or fetch_server_fingerprint(tgt_cfg)
+        _store_fingerprint(src_cfg, src_fp)
+        _store_fingerprint(tgt_cfg, tgt_fp)
+
+        plan = resolve_target_database_plan(
+            src_cfg,
+            tgt_cfg,
+            target_folder=req.target_folder,
+            source_fingerprint=src_fp,
+            target_fingerprint=tgt_fp,
+        )
+        same_server = bool(plan.get("same_server"))
+        resolved_tgt_name = str(plan.get("target_database_name") or resolved_tgt_name)
+
+        if plan.get("blocked"):
+            raise HTTPException(
+                status_code=400,
+                detail=str(plan.get("block_reason") or "Migration target is blocked."),
+            )
+
+        if not plan.get("exists"):
+            if req.confirm_create is False:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Database '{resolved_tgt_name}' does not exist on the target server. "
+                        "Confirm creation before migrating."
+                    ),
+                )
+            creation = create_empty_target_database(
+                tgt_cfg, str(plan.get("resolved_database") or resolved_tgt_name)
+            )
+            if not creation.get("ok"):
+                status_code = 403 if creation.get("status") == "permission_denied" else 400
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=str(creation.get("message") or "Could not create target database."),
+                )
+            tgt_cfg = creation["config"]
+            database_created = bool(creation.get("created"))
+            resolved_tgt_name = str(creation.get("database") or resolved_tgt_name)
+        else:
+            resolved_db = str(plan.get("resolved_database") or resolved_tgt_name)
+            tgt_cfg = ConnectionConfig(
+                db_type=tgt_cfg.db_type,
+                host=tgt_cfg.host,
+                port=tgt_cfg.port,
+                user=tgt_cfg.user,
+                password=tgt_cfg.password,
+                database=resolved_db,
+                extra=dict(tgt_cfg.extra),
+            )
+    else:
+        src_fp = _get_cached_fingerprint(src_cfg)
+        tgt_fp = _get_cached_fingerprint(tgt_cfg)
+        same_server = bool(detect_same_server(src_cfg, tgt_cfg, src_fp, tgt_fp)["same_server"])
+
     job_id = str(uuid.uuid4())
     job_record = {
         "job_id": job_id,
@@ -450,8 +592,14 @@ def _start_migration_job(
         "error": None,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "finished_at": None,
+        "target_database_name": resolved_tgt_name,
+        "database_created": database_created,
+        "same_server": same_server,
+        "created_by_app": database_created,
     }
     with STATE.lock:
+        STATE.last_source = src_cfg
+        STATE.last_target = tgt_cfg
         STATE.jobs[job_id] = job_record
 
     background_tasks.add_task(
@@ -462,11 +610,19 @@ def _start_migration_job(
         req.selected_tables,
         req.batch_size,
         retry_failed_only,
+        req.existing_table_policy,
+        resolved_tgt_name,
+        database_created,
+        same_server,
     )
     return {
         "job_id": job_id,
         "status": "running",
         "retry_failed_only": retry_failed_only,
+        "target_database_name": resolved_tgt_name,
+        "database_created": database_created,
+        "same_server": same_server,
+        "created_by_app": database_created,
     }
 
 
@@ -543,6 +699,10 @@ def _run_demo_job(job_id: str) -> None:
             STATE.run_mode = "migrated_and_validated"
             STATE.run_id = job_id
             STATE.extra_target_tables = extra_tables
+            STATE.target_database_name = str(tgt_cfg.database)
+            STATE.database_created = True
+            STATE.created_by_app = True
+            STATE.same_server = False
 
         _update_job(
             job_id,
@@ -628,6 +788,29 @@ def get_defaults() -> dict[str, Any]:
     }
 
 
+@app.post("/api/target-plan")
+def get_target_plan(req: TargetPlanRequest) -> dict[str, Any]:
+    """Resolve optional target DB name, sanitization, same-server detection, and existence."""
+    src_cfg = req.source.to_connection_config()
+    tgt_cfg = req.target.to_connection_config()
+    src_fp = _get_cached_fingerprint(src_cfg)
+    if src_fp is None and (src_cfg.host or "").strip():
+        src_fp = fetch_server_fingerprint(src_cfg)
+        _store_fingerprint(src_cfg, src_fp)
+    tgt_fp = _get_cached_fingerprint(tgt_cfg)
+    if tgt_fp is None and (tgt_cfg.host or "").strip():
+        tgt_fp = fetch_server_fingerprint(tgt_cfg)
+        _store_fingerprint(tgt_cfg, tgt_fp)
+
+    return resolve_target_database_plan(
+        src_cfg,
+        tgt_cfg,
+        target_folder=req.target_folder,
+        source_fingerprint=src_fp,
+        target_fingerprint=tgt_fp,
+    )
+
+
 @app.post("/api/test-connection")
 def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     """Test a source or target database connection and list tables if reachable."""
@@ -670,6 +853,41 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
         }
 
     try:
+        if payload.role == "target":
+            res = test_target_connection_optional_db(cfg, target_folder=payload.target_folder)
+            if res.get("fingerprint"):
+                _store_fingerprint(cfg, res["fingerprint"])
+            peer_plan: dict[str, Any] | None = None
+            same_server = False
+            resolved_target_name: str | None = (cfg.database or "").strip() or None
+            if payload.peer is not None and payload.peer.db_type:
+                peer_cfg = payload.peer.to_connection_config()
+                peer_fp = _get_cached_fingerprint(peer_cfg) or fetch_server_fingerprint(peer_cfg)
+                _store_fingerprint(peer_cfg, peer_fp)
+                peer_plan = resolve_target_database_plan(
+                    peer_cfg,
+                    cfg,
+                    target_folder=payload.target_folder,
+                    source_fingerprint=peer_fp,
+                    target_fingerprint=res.get("fingerprint"),
+                )
+                same_server = bool(peer_plan.get("same_server"))
+                resolved_target_name = str(
+                    peer_plan.get("target_database_name") or resolved_target_name or ""
+                ) or None
+            return {
+                "ok": bool(res.get("ok")),
+                "message": _sanitize_secret(str(res.get("message", "")), cfg.password),
+                "tables": res.get("tables", []),
+                "role": payload.role,
+                "database_exists": bool(res.get("database_exists")),
+                "needs_create_confirmation": bool(res.get("needs_create_confirmation")),
+                "target_database_name": resolved_target_name,
+                "database_created": False,
+                "same_server": same_server,
+                "target_plan": peer_plan,
+            }
+
         with get_adapter(cfg) as adapter:
             ok, msg = adapter.test_connection()
             tables: list[str] = []
@@ -681,11 +899,23 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
                         "Failed listing tables after connection test: %s",
                         _sanitize_secret(str(exc), cfg.password),
                     )
+        fp = fetch_server_fingerprint(cfg) if ok else None
+        if fp:
+            _store_fingerprint(cfg, fp)
+
+        same_server = False
+        if ok and payload.peer is not None and payload.peer.db_type:
+            peer_cfg = payload.peer.to_connection_config()
+            peer_fp = _get_cached_fingerprint(peer_cfg) or fetch_server_fingerprint(peer_cfg)
+            _store_fingerprint(peer_cfg, peer_fp)
+            same_server = bool(detect_same_server(cfg, peer_cfg, fp, peer_fp)["same_server"])
+
         return {
             "ok": ok,
             "message": _sanitize_secret(msg, cfg.password),
             "tables": tables,
             "role": payload.role,
+            "same_server": same_server,
         }
     except Exception as exc:
         safe_err = _sanitize_secret(str(exc), cfg.password)
@@ -721,6 +951,35 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
     """Read-only validation: compare existing source and target tables without writing."""
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
 
+    src_fp = _get_cached_fingerprint(src_cfg) or fetch_server_fingerprint(src_cfg)
+    tgt_fp = _get_cached_fingerprint(tgt_cfg) or fetch_server_fingerprint(tgt_cfg)
+    same_server = bool(detect_same_server(src_cfg, tgt_cfg, src_fp, tgt_fp)["same_server"])
+    if not (tgt_cfg.database or "").strip():
+        plan = resolve_target_database_plan(
+            src_cfg,
+            tgt_cfg,
+            source_fingerprint=src_fp,
+            target_fingerprint=tgt_fp,
+        )
+        same_server = bool(plan.get("same_server"))
+        if not plan.get("exists"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Target database '{plan.get('target_database_name')}' does not exist "
+                    "(Validate only never creates databases)."
+                ),
+            )
+        tgt_cfg = ConnectionConfig(
+            db_type=tgt_cfg.db_type,
+            host=tgt_cfg.host,
+            port=tgt_cfg.port,
+            user=tgt_cfg.user,
+            password=tgt_cfg.password,
+            database=str(plan.get("resolved_database") or ""),
+            extra=dict(tgt_cfg.extra),
+        )
+
     # Prevent SQLite from creating an empty file during read-only validation
     for label, cfg in (("source", src_cfg), ("target", tgt_cfg)):
         if cfg.db_type == "sqlite" and cfg.database != ":memory:":
@@ -746,7 +1005,10 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
 
     now_iso = datetime.now(timezone.utc).isoformat()
     run_id = str(uuid.uuid4())
+    resolved_tgt_name = (tgt_cfg.database or "").strip() or None
     with STATE.lock:
+        STATE.last_source = src_cfg
+        STATE.last_target = tgt_cfg
         STATE.validation_results = val_results
         STATE.migration_results = []
         STATE.generated_at = now_iso
@@ -754,6 +1016,10 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
         STATE.run_mode = "validated_only"
         STATE.run_id = run_id
         STATE.extra_target_tables = extra_tables
+        STATE.target_database_name = resolved_tgt_name
+        STATE.database_created = False
+        STATE.created_by_app = False
+        STATE.same_server = same_server
 
     return _build_results_payload(
         val_results,
@@ -765,6 +1031,10 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
         run_mode="validated_only",
         run_id=run_id,
         extra_target_tables=extra_tables,
+        target_database_name=resolved_tgt_name,
+        database_created=False,
+        same_server=same_server,
+        created_by_app=False,
     )
 
 
@@ -801,6 +1071,10 @@ def get_results() -> dict[str, Any]:
         run_mode = STATE.run_mode
         run_id = STATE.run_id
         extra_tables = list(STATE.extra_target_tables)
+        target_db_name = STATE.target_database_name
+        database_created = STATE.database_created
+        same_server = STATE.same_server
+        created_by_app = STATE.created_by_app
 
     return _build_results_payload(
         val_results,
@@ -812,6 +1086,10 @@ def get_results() -> dict[str, Any]:
         run_mode=run_mode,
         run_id=run_id,
         extra_target_tables=extra_tables,
+        target_database_name=target_db_name,
+        database_created=database_created,
+        same_server=same_server,
+        created_by_app=created_by_app,
     )
 
 
@@ -881,12 +1159,33 @@ def download_report_csv(
         val_results = list(STATE.validation_results)
         mig_results = list(STATE.migration_results)
         is_demo = STATE.is_demo
+        src_cfg = STATE.last_source
+        tgt_cfg = STATE.last_target
+        target_db_name = STATE.target_database_name
+        database_created = STATE.database_created
+        same_server = STATE.same_server
+        created_by_app = STATE.created_by_app
 
-    payload = _build_results_payload(val_results, mig_results, None, is_demo=is_demo)
+    payload = _build_results_payload(
+        val_results,
+        mig_results,
+        None,
+        is_demo=is_demo,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+        target_database_name=target_db_name,
+        database_created=database_created,
+        same_server=same_server,
+        created_by_app=created_by_app,
+    )
     rows = payload["results"]
     if status:
         allowed = set(status)
         rows = [r for r in rows if r["status"] in allowed or r["status_category"] in allowed]
+
+    tgt_label = payload.get("target_database_name") or ""
+    same_srv_label = "yes" if payload.get("same_server") else "no"
+    created_label = "yes" if payload.get("created_by_app") else "no"
 
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -900,6 +1199,9 @@ def download_report_csv(
             "Sample Mismatches",
             "Duration (s)",
             "Error / Notes",
+            "Target Database",
+            "Same Server",
+            "Created By App",
         ]
     )
     for row in rows:
@@ -913,6 +1215,9 @@ def download_report_csv(
                 f"{row['sample_mismatches']}/{row['sample_checked']}",
                 row["duration_seconds"] if row["duration_seconds"] is not None else "",
                 row["error_notes"],
+                tgt_label,
+                same_srv_label,
+                created_label,
             ]
         )
 
@@ -930,9 +1235,26 @@ def download_report_json() -> JSONResponse:
     """Download the latest validation results as a JSON file."""
     with STATE.lock:
         val_results = list(STATE.validation_results)
+        tgt_cfg = STATE.last_target
+        target_db_name = STATE.target_database_name or (tgt_cfg.database if tgt_cfg else None)
+        database_created = STATE.database_created
+        same_server = STATE.same_server
+        created_by_app = STATE.created_by_app
+        run_id = STATE.run_id
+        run_mode = STATE.run_mode
+        generated_at = STATE.generated_at
 
     return JSONResponse(
-        content=[r.to_dict() for r in val_results],
+        content={
+            "run_id": run_id,
+            "run_mode": run_mode,
+            "generated_at": generated_at,
+            "target_database_name": target_db_name,
+            "database_created": bool(database_created),
+            "same_server": bool(same_server),
+            "created_by_app": bool(created_by_app),
+            "results": [r.to_dict() for r in val_results],
+        },
         headers={
             "Content-Disposition": 'attachment; filename="migration_validation_report.json"'
         },
