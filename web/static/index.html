@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Database Migration Validator</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261207" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <!-- Landing View: Choose your setup -->
+  <div id="landing-view" class="landing-shell">
+    <div class="landing-container">
+      <header class="landing-header">
+        <div class="brand-row">
+          <span class="logo-badge">DB</span>
+          <span class="brand-name">Generic Database Migration Validator</span>
+        </div>
+        <h1>Choose your setup</h1>
+        <p class="landing-subtitle">
+          Migrate schemas and data across SQL dialects, then verify row counts, aggregates, and sample rows.
+        </p>
+      </header>
+
+      <!-- Hero Card: Mode 3 Demo (default) -->
+      <section class="hero-card" aria-labelledby="hero-title">
+        <div class="hero-badge">Recommended quick start</div>
+        <h2 id="hero-title">Try the demo: no database needed</h2>
+        <button type="button" id="btn-start-demo" class="btn btn-hero">
+          Start demo
+        </button>
+        <p class="hero-note">
+          Takes about 30 seconds. Nothing is installed or changed on your computer.
+        </p>
+      </section>
+
+      <!-- Secondary Mode Cards -->
+      <div class="secondary-modes-grid">
+        <section class="mode-card" id="card-mode-1">
+          <div class="mode-tag">Mode 1</div>
+          <h3>I have my own database</h3>
+          <p>
+            Connect your existing source and target databases, choose tables, run migration, and inspect validation results.
+          </p>
+          <button type="button" id="btn-enter-mode-1" class="btn btn-outline">
+            Connect own databases
+          </button>
+        </section>
+
+        <section class="mode-card" id="card-mode-2">
+          <div class="mode-tag">Mode 2</div>
+          <h3>I have a database server but no data</h3>
+          <p>
+            Log into your database server, create a fresh sample database with test tables, and run a full migration.
+          </p>
+          <button type="button" id="btn-enter-mode-2" class="btn btn-outline">
+            Create sample database
+          </button>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Workspace View (all modes after landing) -->
+  <div id="workspace-view" class="workspace-shell hidden">
+    <!-- Persistent Top Bar with "Change mode" link -->
+    <nav class="top-nav">
+      <div class="top-nav-left">
+        <span class="logo-badge">DB</span>
+        <span class="top-nav-title">Database Migration Validator</span>
+        <span class="mode-pill" id="active-mode-pill">Demo Mode</span>
+      </div>
+      <div class="top-nav-right">
+        <button type="button" id="btn-reset-demo-top" class="btn btn-xs btn-outline hidden">
+          Reset demo
+        </button>
+        <a href="#choose-setup" id="link-change-mode" class="change-mode-link">
+          ← Change mode
+        </a>
+      </div>
+    </nav>
+
+    <div id="app-shell" class="app-shell">
+      <!-- Sidebar Configuration (Mode 1 & Mode 2) -->
+      <aside id="sidebar" class="sidebar hidden">
+        <div class="sidebar-header">
+          <div>
+            <h2>Connections</h2>
+            <p class="muted-small" id="sidebar-subtitle">Source &amp; Target Dialects</p>
+          </div>
+        </div>
+
+        <!-- Source DB -->
+        <section class="conn-card" id="source-section">
+          <div class="conn-card-header">
+            <h3>Source DB</h3>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-source" disabled>Test Connection</button>
+          </div>
+          <div class="form-group">
+            <label for="source-db-type">Source DB Type</label>
+            <select id="source-db-type" class="input">
+              <option value="">Select database type</option>
+            </select>
+          </div>
+          <div id="source-sqlite-fields" class="sqlite-fields hidden">
+            <div class="form-group">
+              <label for="source-sqlite-path">Source SQLite Path</label>
+              <input type="text" id="source-sqlite-path" class="input" placeholder="Enter SQLite file path" />
+            </div>
+          </div>
+          <div id="source-network-fields" class="network-fields hidden">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="source-host">Host</label>
+                <input type="text" id="source-host" class="input" placeholder="Hostname or IP" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="source-port">Port</label>
+                <input type="text" id="source-port" class="input" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label for="source-user">Username</label>
+                <input type="text" id="source-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="source-password">Password</label>
+                <input type="password" id="source-password" class="input" autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="source-database" id="source-database-label">Database name</label>
+              <input type="text" id="source-database" class="input" />
+            </div>
+          </div>
+          <div id="source-conn-status" class="conn-status hidden"></div>
+        </section>
+
+        <!-- Target DB -->
+        <section class="conn-card" id="target-section">
+          <div class="conn-card-header">
+            <h3>Target DB</h3>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-target" disabled>Test Connection</button>
+          </div>
+          <div class="form-group">
+            <label for="target-db-type">Target DB Type</label>
+            <select id="target-db-type" class="input">
+              <option value="">Select database type</option>
+            </select>
+          </div>
+          <div id="target-sqlite-fields" class="sqlite-fields hidden">
+            <div class="form-group">
+              <label for="target-sqlite-path">Target SQLite Path (optional)</label>
+              <input type="text" id="target-sqlite-path" class="input" placeholder="Leave empty to use source database name" />
+              <p class="action-helper">Leave empty to create a database with the same name as the source.</p>
+            </div>
+            <div class="form-group">
+              <label for="target-sqlite-folder">Target folder (when path is empty)</label>
+              <input type="text" id="target-sqlite-folder" class="input" value="data" placeholder="data" />
+            </div>
+          </div>
+          <div id="target-network-fields" class="network-fields hidden">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="target-host">Host</label>
+                <input type="text" id="target-host" class="input" placeholder="Hostname or IP" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="target-port">Port</label>
+                <input type="text" id="target-port" class="input" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group flex-1">
+                <label for="target-user">Username</label>
+                <input type="text" id="target-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group flex-1">
+                <label for="target-password">Password</label>
+                <input type="password" id="target-password" class="input" autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="target-database" id="target-database-label">Database name (optional)</label>
+              <input type="text" id="target-database" class="input" placeholder="Optional — uses source name if empty" />
+              <p class="action-helper" id="target-db-helper">Leave empty to create a database with the same name as the source.</p>
+            </div>
+          </div>
+          <div id="target-plan-box" class="target-plan-box hidden">
+            <div class="target-plan-row">
+              <span id="same-server-badge" class="server-badge hidden"></span>
+              <span id="target-plan-preview" class="target-preview hidden"></span>
+            </div>
+            <p id="target-plan-notice" class="target-notice hidden"></p>
+          </div>
+          <div id="target-conn-status" class="conn-status hidden"></div>
+        </section>
+
+        <!-- Table selection & batch size -->
+        <section class="conn-card">
+          <div class="conn-card-header">
+            <h3>Select Tables</h3>
+            <span class="table-count-badge" id="selected-tables-count">0/0</span>
+          </div>
+          <div class="table-select-actions">
+            <button type="button" class="link-btn" id="btn-select-all">Select all</button>
+            <button type="button" class="link-btn" id="btn-clear-tables">Clear</button>
+          </div>
+          <div id="tables-checklist" class="tables-checklist">
+            <p class="muted-small">Test source connection to load tables.</p>
+          </div>
+
+          <div class="form-group batch-group">
+            <label for="batch-size">Batch Size</label>
+            <input type="number" id="batch-size" class="input" min="50" max="50000" step="100" value="1000" />
+          </div>
+        </section>
+
+        <!-- Actions -->
+        <div class="actions-stack">
+          <div class="action-item">
+            <button type="button" class="btn btn-primary btn-full" id="btn-run-migration">
+              Migrate and Validate
+            </button>
+            <p class="action-helper">Copies selected tables to target, then automatically validates them.</p>
+          </div>
+          <div class="action-item">
+            <button type="button" class="btn btn-secondary btn-full" id="btn-run-validation" disabled>
+              Validate only (no changes)
+            </button>
+            <p class="action-helper">Use this to check data that was already migrated, by this app or by another tool.</p>
+          </div>
+          <button type="button" class="btn btn-warning btn-full" id="btn-retry-failed">Retry Failed</button>
+        </div>
+      </aside>
+
+      <!-- Main Dashboard -->
+      <main class="main-content">
+        <header class="page-header">
+          <div>
+            <h1 id="main-heading">Interactive SQLite Demo</h1>
+            <p class="subtitle" id="main-subtitle">
+              Runs locally inside demo_data/ with sample tables, foreign keys, NULLs, and an intentional error case.
+            </p>
+          </div>
+          <div class="header-actions" id="header-export-actions">
+            <button type="button" class="btn btn-outline hidden" id="btn-cleanup-demos">
+              Clean up demo databases
+            </button>
+            <button type="button" class="btn btn-outline hidden" id="btn-reset-demo">
+              Reset demo
+            </button>
+            <a href="/api/report.csv" class="btn btn-outline hidden" id="btn-download-csv-top" download="migration_validation_report.csv">
+              Download CSV
+            </a>
+          </div>
+        </header>
+
+        <!-- Mode 1 Only Tabs (Results | History) -->
+        <div class="mode1-tabs-bar hidden" id="mode1-tabs-bar" role="tablist" aria-label="Mode 1 Workspace Tabs">
+          <button type="button" class="tab-btn active" id="tab-btn-results" role="tab" aria-selected="true">
+            Results
+          </button>
+          <button type="button" class="tab-btn" id="tab-btn-history" role="tab" aria-selected="false">
+            History
+          </button>
+        </div>
+
+        <!-- Demo Step-by-Step Progress Card -->
+        <section class="card progress-card hidden" id="progress-panel">
+          <div id="demo-stepper" class="demo-stepper hidden">
+            <div class="step-item" data-step="creating">
+              <span class="step-dot">1</span>
+              <span class="step-label">Creating sample data</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="migrating">
+              <span class="step-dot">2</span>
+              <span class="step-label">Migrating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="validating">
+              <span class="step-dot">3</span>
+              <span class="step-label">Validating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-step="done">
+              <span class="step-dot">4</span>
+              <span class="step-label">Done</span>
+            </div>
+          </div>
+
+          <div id="migrate-stepper" class="demo-stepper hidden">
+            <div class="step-item" data-mstep="migrating">
+              <span class="step-dot">1</span>
+              <span class="step-label">Migrating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-mstep="validating">
+              <span class="step-dot">2</span>
+              <span class="step-label">Validating</span>
+            </div>
+            <span class="step-arrow" aria-hidden="true">→</span>
+            <div class="step-item" data-mstep="done">
+              <span class="step-dot">3</span>
+              <span class="step-label">Done</span>
+            </div>
+          </div>
+
+          <div class="progress-top">
+            <div>
+              <span class="progress-title" id="progress-title">Initializing migration...</span>
+              <span class="progress-table-pill" id="progress-table-pill"></span>
+            </div>
+            <span class="progress-counter" id="progress-counter">0 / 0 (0%)</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progress-fill" style="width: 0%;"></div>
+          </div>
+          <p class="progress-message" id="progress-message"></p>
+        </section>
+
+        <!-- Global alert / error banner -->
+        <div class="alert alert-error hidden" id="global-alert"></div>
+
+        <!-- Mode 2: Server Login & Source/Target Database Provisioner -->
+        <section class="card mode2-card hidden" id="mode2-panel">
+          <div class="mode2-header">
+            <div>
+              <h3>1. Log in to Your Database Server</h3>
+              <p class="muted-small">
+                Credentials stay in session memory only and are never saved to disk. Existing databases are never modified without your confirmation.
+              </p>
+            </div>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-server" disabled>
+              Test Connection
+            </button>
+          </div>
+
+          <div class="mode2-form-grid">
+            <div class="form-group">
+              <label for="mode2-db-type">Server DB Type</label>
+              <select id="mode2-db-type" class="input">
+                <option value="">Select database type</option>
+              </select>
+            </div>
+
+            <div id="mode2-sqlite-fields" class="form-group hidden">
+              <label for="mode2-sqlite-dir">SQLite Folder (optional)</label>
+              <input type="text" id="mode2-sqlite-dir" class="input" placeholder="Current folder (e.g. ./)" />
+            </div>
+
+            <div id="mode2-network-fields" class="mode2-network-fields hidden">
+              <div class="form-group">
+                <label for="mode2-host">Host</label>
+                <input type="text" id="mode2-host" class="input" placeholder="Hostname or IP" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-port">Port</label>
+                <input type="text" id="mode2-port" class="input" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-user">Username</label>
+                <input type="text" id="mode2-user" class="input" autocomplete="off" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-password">Password</label>
+                <input type="password" id="mode2-password" class="input" autocomplete="new-password" />
+              </div>
+              <div class="form-group">
+                <label for="mode2-admin-db" id="mode2-admin-db-label">Database name (optional)</label>
+                <input type="text" id="mode2-admin-db" class="input" placeholder="Optional admin DB" />
+              </div>
+            </div>
+          </div>
+
+          <div id="mode2-server-status" class="conn-status hidden"></div>
+
+          <!-- Optional separate target server for cross-DB migration -->
+          <div class="mode2-toggle-row">
+            <label class="toggle-check">
+              <input type="checkbox" id="mode2-diff-target-toggle" />
+              <span>Use a different server or database type for the target</span>
+            </label>
+          </div>
+
+          <div id="mode2-target-server-box" class="mode2-subcard hidden">
+            <div class="mode2-header">
+              <div>
+                <h4>Target Server Login</h4>
+                <p class="muted-small">Create <code>migration_demo_target</code> on a different server or dialect (e.g. MySQL → PostgreSQL).</p>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-test-mode2-target-server" disabled>
+                Test Connection
+              </button>
+            </div>
+            <div class="mode2-form-grid">
+              <div class="form-group">
+                <label for="mode2-tgt-db-type">Target Server DB Type</label>
+                <select id="mode2-tgt-db-type" class="input">
+                  <option value="">Select database type</option>
+                </select>
+              </div>
+              <div id="mode2-tgt-sqlite-fields" class="form-group hidden">
+                <label for="mode2-tgt-sqlite-dir">Target SQLite Folder (optional)</label>
+                <input type="text" id="mode2-tgt-sqlite-dir" class="input" placeholder="Current folder (e.g. ./)" />
+              </div>
+              <div id="mode2-tgt-network-fields" class="mode2-network-fields hidden">
+                <div class="form-group">
+                  <label for="mode2-tgt-host">Host</label>
+                  <input type="text" id="mode2-tgt-host" class="input" placeholder="Hostname or IP" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-port">Port</label>
+                  <input type="text" id="mode2-tgt-port" class="input" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-user">Username</label>
+                  <input type="text" id="mode2-tgt-user" class="input" autocomplete="off" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-password">Password</label>
+                  <input type="password" id="mode2-tgt-password" class="input" autocomplete="new-password" />
+                </div>
+                <div class="form-group">
+                  <label for="mode2-tgt-admin-db" id="mode2-tgt-admin-db-label">Database name (optional)</label>
+                  <input type="text" id="mode2-tgt-admin-db" class="input" placeholder="Optional admin DB" />
+                </div>
+              </div>
+            </div>
+            <div id="mode2-tgt-server-status" class="conn-status hidden"></div>
+          </div>
+
+          <!-- Two Provisioning Actions -->
+          <div class="mode2-actions-grid">
+            <div class="mode2-action-box">
+              <label for="mode2-source-db-name">Sample Source Database Name</label>
+              <div class="mode2-action-row">
+                <input
+                  type="text"
+                  id="mode2-source-db-name"
+                  class="input"
+                  value="migration_demo_source"
+                  placeholder="migration_demo_source"
+                />
+                <button type="button" class="btn btn-primary" id="btn-create-sample-source" disabled>
+                  Create sample source database
+                </button>
+              </div>
+            </div>
+
+            <div class="mode2-action-box">
+              <label for="mode2-target-db-name">Empty Target Database Name</label>
+              <div class="mode2-action-row">
+                <input
+                  type="text"
+                  id="mode2-target-db-name"
+                  class="input"
+                  value="migration_demo_target"
+                  placeholder="migration_demo_target"
+                />
+                <button type="button" class="btn btn-secondary" id="btn-create-empty-target" disabled>
+                  Create empty target database
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mode2-footer-actions">
+            <div id="mode2-create-status" class="conn-status hidden flex-1"></div>
+            <button type="button" class="btn btn-outline hidden" id="btn-cleanup-demos-inline">
+              Clean up demo databases
+            </button>
+          </div>
+
+          <!-- Your test databases panel -->
+          <div id="mode2-test-dbs-panel" class="test-dbs-panel hidden">
+            <div class="test-dbs-header">
+              <h4>Your test databases</h4>
+              <button type="button" class="link-btn" id="btn-refresh-test-dbs">Refresh row counts</button>
+            </div>
+            <div id="mode2-test-dbs-list" class="test-dbs-grid"></div>
+          </div>
+        </section>
+
+        <!-- Empty state -->
+        <section class="card empty-state hidden" id="empty-state">
+          <h3>Ready to Migrate &amp; Validate</h3>
+          <p>
+            Configure Source &amp; Target connections in the sidebar, click <strong>Test Connection</strong> on each side,
+            and run <strong>Migrate and Validate</strong> or <strong>Validate only (no changes)</strong>.
+          </p>
+        </section>
+
+        <!-- Dashboard Content -->
+        <div id="dashboard-content" class="hidden">
+          <!-- Saved History Run Banner (only shown when viewing a saved run) -->
+          <div class="saved-run-banner hidden" id="saved-run-banner">
+            <div class="saved-run-info">
+              <strong id="saved-run-title">Saved result</strong>
+              <span id="saved-run-sub" class="muted-small"></span>
+            </div>
+            <div class="saved-run-actions">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-saved-back-history">← Back to History</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-saved-rerun">Re-run with same settings</button>
+              <a href="#" class="btn btn-xs btn-outline" id="btn-saved-csv">Download CSV</a>
+              <a href="#" class="btn btn-xs btn-outline" id="btn-saved-json">Download JSON</a>
+              <button type="button" class="btn btn-xs btn-danger-outline" id="btn-saved-delete">Delete this run</button>
+            </div>
+          </div>
+
+          <!-- Run Provenance Label -->
+          <div class="run-provenance-bar hidden" id="run-provenance-banner">
+            <span class="provenance-badge" id="provenance-label">Migrated and validated</span>
+            <span class="provenance-badge provenance-sub hidden" id="provenance-target-db"></span>
+            <span class="provenance-badge provenance-sub hidden" id="provenance-same-server"></span>
+            <span class="provenance-badge provenance-created hidden" id="provenance-created-badge">Created by this app</span>
+            <span class="provenance-meta" id="provenance-meta"></span>
+          </div>
+
+          <!-- 5 Metric Cards -->
+          <section class="metrics-grid">
+            <div class="metric-card">
+              <span class="metric-label">Total Tables</span>
+              <span class="metric-value" id="metric-total">0</span>
+            </div>
+            <div class="metric-card metric-correct">
+              <span class="metric-label">Transferred Correctly</span>
+              <span class="metric-value" id="metric-correct">0</span>
+            </div>
+            <div class="metric-card metric-partial">
+              <span class="metric-label">Partially Transferred</span>
+              <span class="metric-value" id="metric-partial">0</span>
+            </div>
+            <div class="metric-card metric-failed">
+              <span class="metric-label">Failed</span>
+              <span class="metric-value" id="metric-failed">0</span>
+            </div>
+            <div class="metric-card metric-rate">
+              <span class="metric-label">Success %</span>
+              <span class="metric-value" id="metric-success-pct">0%</span>
+            </div>
+          </section>
+
+          <!-- Charts Grid -->
+          <section class="charts-grid">
+            <div class="card chart-card">
+              <h3>Validation Status Breakdown</h3>
+              <div class="chart-wrapper">
+                <canvas id="donut-chart"></canvas>
+              </div>
+            </div>
+            <div class="card chart-card">
+              <h3>Source Rows vs Target Rows per Table</h3>
+              <div class="chart-wrapper">
+                <canvas id="bar-chart"></canvas>
+              </div>
+            </div>
+          </section>
+
+          <!-- Filterable Results Table -->
+          <section class="card results-card">
+            <div class="results-header">
+              <h3>Validation Results</h3>
+              <div class="filters-bar">
+                <div class="status-filters" id="status-filters">
+                  <label class="filter-chip chip-correct">
+                    <input type="checkbox" value="correct" checked />
+                    <span>Correct</span>
+                  </label>
+                  <label class="filter-chip chip-partial">
+                    <input type="checkbox" value="partial" checked />
+                    <span>Partial</span>
+                  </label>
+                  <label class="filter-chip chip-failed">
+                    <input type="checkbox" value="failed" checked />
+                    <span>Failed</span>
+                  </label>
+                </div>
+                <input
+                  type="search"
+                  id="table-search"
+                  class="input search-input"
+                  placeholder="Filter tables..."
+                />
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="results-table" id="results-table">
+                <thead>
+                  <tr>
+                    <th>Table</th>
+                    <th>Status</th>
+                    <th class="num">Source Rows</th>
+                    <th class="num">Target Rows</th>
+                    <th class="num">Cols (Src/Tgt)</th>
+                    <th class="num">Sample Mismatches</th>
+                    <th class="num">Duration (s)</th>
+                    <th>Error / Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="results-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Extra Tables in Target (not counted as failures) -->
+          <section class="card extra-tables-card hidden" id="extra-target-tables-card">
+            <div class="extra-tables-header">
+              <h3>Extra tables in target</h3>
+              <span class="muted-small">Present in target database only — not counted as failures.</span>
+            </div>
+            <div id="extra-target-tables-list" class="test-db-tables"></div>
+          </section>
+
+          <!-- Failed & Partial Table Diagnostics -->
+          <section class="card diagnostics-card hidden" id="diagnostics-section">
+            <h3>Failed &amp; Partial Table Diagnostics</h3>
+            <div id="diagnostics-list" class="diagnostics-list"></div>
+          </section>
+
+          <!-- Export Report -->
+          <section class="card export-card">
+            <h3>Export Report</h3>
+            <div class="export-buttons">
+              <a href="/api/report.csv" class="btn btn-primary" id="btn-download-csv" download="migration_validation_report.csv">
+                Download Report (CSV)
+              </a>
+              <a href="/api/report.json" class="btn btn-outline" id="btn-download-json" download="migration_validation_report.json">
+                Download Report (JSON)
+              </a>
+            </div>
+          </section>
+
+          <!-- Check it manually panel -->
+          <section class="card manual-check-card hidden" id="manual-check-panel">
+            <div class="manual-check-header">
+              <div>
+                <h3>Check it manually</h3>
+                <p class="muted-small">
+                  Verify the migrated tables and row counts directly in your SQL client using the connections and queries below.
+                </p>
+              </div>
+              <div class="manual-download-actions">
+                <a href="/api/verify.sql" class="btn btn-primary" id="btn-download-verify-sql" download="verify_migration.sql">
+                  Download SQL script
+                </a>
+                <a href="/api/sample-data.sql" class="btn btn-outline" id="btn-download-sample-sql" download="sample_data.sql">
+                  Download sample data script
+                </a>
+              </div>
+            </div>
+
+            <div class="manual-conn-grid">
+              <div class="manual-conn-box">
+                <h4>Source Database</h4>
+                <div id="manual-src-details" class="manual-details"></div>
+                <p id="manual-src-instructions" class="manual-instructions"></p>
+                <div class="sql-box-header">
+                  <span>Source Verification SQL</span>
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-copy-src-sql">Copy SQL</button>
+                </div>
+                <pre class="sql-pre" id="manual-src-sql"></pre>
+              </div>
+
+              <div class="manual-conn-box">
+                <h4>Target Database</h4>
+                <div id="manual-tgt-details" class="manual-details"></div>
+                <p id="manual-tgt-instructions" class="manual-instructions"></p>
+                <div class="sql-box-header">
+                  <span>Target Verification SQL</span>
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-copy-tgt-sql">Copy SQL</button>
+                </div>
+                <pre class="sql-pre" id="manual-tgt-sql"></pre>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Mode 1 History Panel (hidden in Mode 2 & Mode 3) -->
+        <section id="history-panel" class="history-panel hidden" aria-label="Mode 1 Run History">
+          <div class="card history-header-card">
+            <div class="history-header-top">
+              <div>
+                <h3>Run History</h3>
+                <p class="history-privacy-note">History is stored only on this computer.</p>
+              </div>
+              <div class="history-header-actions">
+                <button type="button" class="btn btn-outline" id="btn-toggle-compare">Compare two runs</button>
+                <button type="button" class="btn btn-danger-outline" id="btn-clear-history">Clear all history</button>
+              </div>
+            </div>
+
+            <div class="history-filters-grid">
+              <select id="history-filter-type" class="input" aria-label="Filter by run type">
+                <option value="all">All run types</option>
+                <option value="Migrated and validated">Migrated and validated</option>
+                <option value="Validated only">Validated only</option>
+                <option value="Retry failed">Retry failed</option>
+              </select>
+              <input type="search" id="history-filter-db" class="input" placeholder="Source or target database name..." />
+              <select id="history-filter-status" class="input" aria-label="Filter by status">
+                <option value="">All statuses</option>
+                <option value="all_correct">All correct</option>
+                <option value="has_failures">Has failures</option>
+              </select>
+              <input type="date" id="history-filter-from" class="input" aria-label="From date" />
+              <input type="date" id="history-filter-to" class="input" aria-label="To date" />
+              <button type="button" class="btn btn-outline" id="btn-history-reset-filters">Reset</button>
+            </div>
+          </div>
+
+          <!-- Compare two runs panel -->
+          <div class="card history-compare-card hidden" id="history-compare-card">
+            <div class="results-header">
+              <div>
+                <h3>Compare Two Runs</h3>
+                <p class="muted-small">Select two runs of the same source and target to see table status changes and success trend.</p>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-close-compare">Close</button>
+            </div>
+            <div class="compare-selectors">
+              <div class="form-group flex-1">
+                <label for="compare-run-a">Run A</label>
+                <select id="compare-run-a" class="input"></select>
+              </div>
+              <div class="form-group flex-1">
+                <label for="compare-run-b">Run B (same source &amp; target)</label>
+                <select id="compare-run-b" class="input"></select>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-run-compare">Compare</button>
+            </div>
+            <div id="compare-results-box" class="hidden">
+              <div class="compare-summary-row" id="compare-summary-pills"></div>
+              <div class="compare-trend-wrap">
+                <h4>Success % Trend Across Runs</h4>
+                <div class="trend-chart-box">
+                  <canvas id="history-trend-chart"></canvas>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="results-table">
+                  <thead>
+                    <tr>
+                      <th>Table</th>
+                      <th>Earlier Run</th>
+                      <th>Later Run</th>
+                      <th>Change</th>
+                    </tr>
+                  </thead>
+                  <tbody id="compare-diff-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- History Runs Table / Empty State -->
+          <div class="card history-list-card">
+            <div id="history-empty-state" class="history-empty-state hidden">
+              <p>No runs yet. Your Mode 1 runs will appear here.</p>
+            </div>
+            <div class="table-scroll" id="history-table-wrap">
+              <table class="results-table history-table">
+                <thead>
+                  <tr>
+                    <th>Date / Time</th>
+                    <th>Run Type</th>
+                    <th>Source</th>
+                    <th>Target</th>
+                    <th>Correct / Partial / Failed</th>
+                    <th class="num">Success %</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal (Mode 1 & Mode 2 confirmations) -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card">
+      <h3 id="confirm-modal-title">Confirm Action</h3>
+      <p id="confirm-modal-body"></p>
+      <div id="confirm-modal-extra" class="modal-extra hidden"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="btn-confirm-cancel">Cancel</button>
+        <button type="button" class="btn btn-secondary hidden" id="btn-confirm-alt">Alternative</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261207"></script>
+</body>
+</html>

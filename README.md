@@ -5,39 +5,49 @@
 ```bash
 cd db_migrator
 python -m pip install -r requirements.txt
-python -m streamlit run app.py
+python -m uvicorn web.main:app --reload --port 8000
 ```
 
-Open `http://localhost:8501` and click **Start demo** — no external database, credentials, or Docker required. The demo seeds a sample SQLite database in `demo_data/`, migrates it, and displays correct, partial, and failed validation results in about 30 seconds.
+Open `http://localhost:8000` and click **Start demo** — no external database, credentials, or Docker required. The demo seeds a sample SQLite database in `demo_data/`, migrates it, and displays correct, partial, and failed validation results in about 30 seconds.
 
 ### Mode 1: I have my own database
 
 Choose **I have my own database** on the landing page. All fields start empty with no demo defaults (`Select database type` placeholder; only the default port is filled after picking a database type). Enter your existing source and target details (`sqlite`, `mysql`, `postgres`, `mssql`, or `oracle` Service name), test each connection, choose tables, and click either action:
 
+- **Optional target database name**: Leave the target database name (or SQLite file path) empty to automatically create a target named after the source database (for SQLite, `<source_name>.db` inside `data/` or your chosen folder). If the target is missing on the server, the app previews the target name and asks before creating it.
+- **Safe same-server handling**: Same-server detection compares normalized hosts/IPs, ports, instances, and server fingerprints regardless of credentials. Same-server + same-database migrations are blocked; when target name is omitted on the same server, it auto-suggests `<source_name>_migrated` so source data is never overwritten. Existing target databases and tables prompt whether to skip or replace.
 - **Migrate and Validate**: Copies selected tables from source to target, then automatically validates them and opens the results dashboard.
 - **Validate only (no changes)**: Read-only check of existing source and target tables without writing anything (use this to check data that was already migrated, by this app or by another tool).
 
 Credentials stay in session memory only.
 
+### History (Mode 1 only)
+
+Every Mode 1 run (**Migrate and Validate**, **Validate only**, and **Retry Failed**) is recorded locally in `data/history.db` (ignored by git) via `SQLiteHistoryAdapter` — usernames, passwords, connection strings with secrets, and table row data are never saved.
+
+- Open the **History** tab (visible only in Mode 1) to filter past runs by run type, database name, status, or date range.
+- Click any run to open its full saved results view, download CSV/JSON reports, delete individual runs, or **Clear all history**.
+- Use **Compare two runs** to inspect table-level status changes and success % trends between two runs of the same source and target, or **Re-run with same settings** (which restores database settings while leaving username and password empty).
+
 ### Mode 2: I have a database server but no data
 
 Choose **I have a database server but no data** to log into your database server and create **both**:
 
-- `migration_demo_source` (**Create sample source database**): 10 sample tables (~2,445 rows, mixed types, foreign keys, `NULL`s, and one intentionally problematic table).
+- `migration_demo_source` (**Create sample source database**): 10 sample tables (~2,440 rows, mixed types, foreign keys, `NULL`s, and one intentionally problematic table).
 - `migration_demo_target` (**Create empty target database**): a fresh empty target database on the same server, or enable **Use a different server or database type for the target** to test cross-dialect migration (e.g. MySQL → PostgreSQL).
 
 Existing databases are never dropped or modified without your confirmation. The **Your test databases** panel shows live table row counts, and **Clean up demo databases** removes only the `migration_demo_source` and `migration_demo_target` databases created by this app.
 
 ### How to verify manually
 
-After any migration or validation (Modes 1, 2, or 3), scroll to the **Check it manually** panel on the dashboard:
+After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** panel on the dashboard:
 
 - View the exact source and target database names, server host/port, and full file paths for SQLite files (including `demo_data/` files in Mode 3).
 - Follow the tailored client instructions (**DB Browser for SQLite**, **MySQL Workbench**, **pgAdmin**, **SSMS**, **Oracle SQL Developer**, or **DBeaver**).
 - Copy or download ready-to-run verification queries (**Download SQL script** -> `verify_migration.sql`) to list tables, check `SELECT COUNT(*)` per table, and inspect sample rows (`SELECT * ... LIMIT 10`).
 - Use **Download sample data script** (`sample_data.sql`) to inspect or manually import the seed schema and rows.
 
-A pluggable Python + SQLAlchemy 2.x database migration and validation framework with an interactive Streamlit + Plotly dashboard.
+A pluggable Python + SQLAlchemy 2.x database migration and validation framework with both a FastAPI + HTML/JS UI and a Streamlit + Plotly dashboard.
 
 ## Supported Databases
 
@@ -71,9 +81,13 @@ db_migrator/
 ├── seed_data.py              # Sample 9-table source DB generator with edge cases
 ├── sample_provisioner.py     # Demo flow, Mode 2 server provisioner & manual SQL helpers
 ├── app.py                    # Streamlit dashboard
+├── web/
+│   ├── main.py               # FastAPI backend
+│   ├── sample_data.py        # Cross-dialect sample database & demo provisioner
+│   └── static/               # Vanilla HTML/CSS/JS + Chart.js dashboard
 └── tests/
     ├── test_migration.py     # Pytest suite (unit + SQLite E2E + MySQL/Postgres/MSSQL pairs)
-    └── test_streamlit_modes.py # Pytest suite for Streamlit landing/modes, read-only validation, and Mode 2
+    └── test_web_api.py       # Pytest suite for FastAPI endpoints, Demo, Mode 1, and Mode 2
 ```
 
 ## Setup & Quickstart
@@ -107,11 +121,25 @@ python seed_data.py
 
 This creates 9 tables including foreign keys, empty tables, `NULL` values, special characters/Unicode, large text/BLOBs, reserved-word identifiers (`order`, `select`, `group`, `user`), and an intentionally problematic table (`problematic_records`).
 
-### 5. Launch the Streamlit dashboard
+### 5. Launch a dashboard (Two UIs)
 
-```bash
-python -m streamlit run app.py
-```
+This project provides **two interchangeable UIs** built on top of the same migration and validation engine:
+
+1. **Streamlit + Plotly UI (port 8501)**
+
+   ```bash
+   python -m streamlit run app.py
+   ```
+
+   Open `http://localhost:8501` in your browser.
+
+2. **FastAPI + HTML/JS + Chart.js UI (port 8000)**
+
+   ```bash
+   python -m uvicorn web.main:app --reload --port 8000
+   ```
+
+   Open `http://localhost:8000` in your browser.
 
 ### 6. Run tests
 
