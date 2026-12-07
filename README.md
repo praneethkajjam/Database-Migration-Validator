@@ -47,7 +47,7 @@ After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** pane
 - Copy or download ready-to-run verification queries (**Download SQL script** -> `verify_migration.sql`) to list tables, check `SELECT COUNT(*)` per table, and inspect sample rows (`SELECT * ... LIMIT 10`).
 - Use **Download sample data script** (`sample_data.sql`) to inspect or manually import the seed schema and rows.
 
-A pluggable Python + SQLAlchemy 2.x database migration and validation framework with both a FastAPI + HTML/JS UI and a Streamlit + Plotly dashboard.
+A pluggable Python + SQLAlchemy 2.x database migration and validation framework with a FastAPI + HTML/JS dashboard.
 
 ## Supported Databases
 
@@ -79,10 +79,9 @@ db_migrator/
 ├── migrate.py                # MigrationEngine (FK order, batch copy, retry, logging)
 ├── validate.py               # MigrationValidator (counts, schema, aggregates, 100-row sample)
 ├── seed_data.py              # Sample 9-table source DB generator with edge cases
-├── sample_provisioner.py     # Demo flow, Mode 2 server provisioner & manual SQL helpers
-├── app.py                    # Streamlit dashboard
 ├── web/
 │   ├── main.py               # FastAPI backend
+│   ├── history_store.py      # SQLite adapter for Mode 1 run history
 │   ├── sample_data.py        # Cross-dialect sample database & demo provisioner
 │   └── static/               # Vanilla HTML/CSS/JS + Chart.js dashboard
 └── tests/
@@ -121,25 +120,13 @@ python seed_data.py
 
 This creates 9 tables including foreign keys, empty tables, `NULL` values, special characters/Unicode, large text/BLOBs, reserved-word identifiers (`order`, `select`, `group`, `user`), and an intentionally problematic table (`problematic_records`).
 
-### 5. Launch a dashboard (Two UIs)
+### 5. Launch the FastAPI dashboard
 
-This project provides **two interchangeable UIs** built on top of the same migration and validation engine:
+```bash
+python -m uvicorn web.main:app --reload --port 8000
+```
 
-1. **Streamlit + Plotly UI (port 8501)**
-
-   ```bash
-   python -m streamlit run app.py
-   ```
-
-   Open `http://localhost:8501` in your browser.
-
-2. **FastAPI + HTML/JS + Chart.js UI (port 8000)**
-
-   ```bash
-   python -m uvicorn web.main:app --reload --port 8000
-   ```
-
-   Open `http://localhost:8000` in your browser.
+Open `http://localhost:8000` in your browser.
 
 ### 6. Run tests
 
