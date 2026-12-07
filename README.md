@@ -21,6 +21,14 @@ Choose **I have my own database** on the landing page. All fields start empty wi
 
 Credentials stay in session memory only.
 
+### History (Mode 1 only)
+
+Every Mode 1 run (**Migrate and Validate**, **Validate only**, and **Retry Failed**) is recorded locally in `data/history.db` (ignored by git) via `SQLiteHistoryAdapter` — usernames, passwords, connection strings with secrets, and table row data are never saved.
+
+- Open the **History** tab (visible only in Mode 1) to filter past runs by run type, database name, status, or date range.
+- Click any run to open its full saved results view, download CSV/JSON reports, delete individual runs, or **Clear all history**.
+- Use **Compare two runs** to inspect table-level status changes and success % trends between two runs of the same source and target, or **Re-run with same settings** (which restores database settings while leaving username and password empty).
+
 ### Mode 2: I have a database server but no data
 
 Choose **I have a database server but no data** to log into your database server and create **both**:

@@ -41,6 +41,7 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         STATE.database_created = False
         STATE.same_server = False
         STATE.created_by_app = False
+        STATE.current_mode = "mode1"
 
 
 def test_static_assets_and_defaults() -> None:
@@ -66,6 +67,8 @@ def test_static_assets_and_defaults() -> None:
     assert "Use this to check data that was already migrated, by this app or by another tool." in resp.text
     assert "Extra tables in target" in resp.text
     assert "Leave empty to create a database with the same name as the source." in resp.text
+    assert "No runs yet. Your Mode 1 runs will appear here." in resp.text
+    assert "History is stored only on this computer." in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -959,6 +962,179 @@ def test_optional_target_db_creation_on_docker_postgres_if_running() -> None:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}_migrated"'))
             conn.execute(text(f'DROP DATABASE IF EXISTS "{src_db_name}"'))
         eng.dispose()
+
+
+def test_mode1_history_scope_security_filters_compare_and_delete(tmp_path: Path) -> None:
+    import sqlite3
+
+    src_db = tmp_path / "hist_source.db"
+    tgt_db = tmp_path / "hist_target.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(src_db)), include_problematic=False)
+
+    client = TestClient(app)
+
+    # 1. Empty state in Mode 1
+    client.post("/api/mode", json={"mode": "mode1"})
+    empty_hist = client.get("/api/history")
+    assert empty_hist.status_code == 200
+    assert empty_hist.json()["runs"] == []
+
+    # 2. Mode 3 (demo) runs MUST NOT save history, and /api/history returns error in Mode 3
+    demo_start = client.post("/api/demo/start")
+    assert demo_start.status_code == 200
+    demo_job = demo_start.json()["job_id"]
+    for _ in range(80):
+        dp = client.get(f"/api/migrate/{demo_job}").json()
+        if dp["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert client.get("/api/history").status_code == 403
+    assert client.delete("/api/history").status_code == 403
+
+    # Switch back to Mode 1 -> still zero runs saved from Demo
+    client.post("/api/mode", json={"mode": "mode1"})
+    assert client.get("/api/history").json()["runs"] == []
+
+    # 3. Mode 2 runs MUST NOT save history, and /api/history returns error in Mode 2
+    client.post("/api/mode", json={"mode": "mode2"})
+    assert client.get("/api/history").status_code == 403
+    mode2_tgt = tmp_path / "mode2_tgt.db"
+    m2_mig = client.post(
+        "/api/migrate",
+        json={
+            "source": {"db_type": "sqlite", "database": str(src_db)},
+            "target": {"db_type": "sqlite", "database": str(mode2_tgt)},
+            "selected_tables": ["departments"],
+            "app_mode": "mode2",
+        },
+    )
+    assert m2_mig.status_code == 200
+    m2_job = m2_mig.json()["job_id"]
+    for _ in range(40):
+        if client.get(f"/api/migrate/{m2_job}").json()["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    client.post("/api/mode", json={"mode": "mode1"})
+    assert client.get("/api/history").json()["runs"] == []
+
+    # 4. Run Mode 1 Validate Only on missing table -> Run 1 has a failure
+    with sqlite3.connect(tgt_db) as conn:
+        conn.execute("CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.commit()
+
+    val1 = client.post(
+        "/api/validate",
+        json={
+            "source": {
+                "db_type": "sqlite",
+                "database": str(src_db),
+                "user": "SECRET_SRC_USER_XYZ",
+                "password": "SECRET_SRC_PASS_XYZ",
+            },
+            "target": {
+                "db_type": "sqlite",
+                "database": str(tgt_db),
+                "user": "SECRET_TGT_USER_XYZ",
+                "password": "SECRET_TGT_PASS_XYZ",
+            },
+            "selected_tables": ["departments", "employees"],
+            "app_mode": "mode1",
+        },
+    )
+    assert val1.status_code == 200
+    run1_id = val1.json()["run_id"]
+
+    # 5. Run Mode 1 Migrate and Validate -> Run 2 fixes both tables (all correct)
+    mig2 = client.post(
+        "/api/migrate",
+        json={
+            "source": {
+                "db_type": "sqlite",
+                "database": str(src_db),
+                "user": "SECRET_SRC_USER_XYZ",
+                "password": "SECRET_SRC_PASS_XYZ",
+            },
+            "target": {
+                "db_type": "sqlite",
+                "database": str(tgt_db),
+                "user": "SECRET_TGT_USER_XYZ",
+                "password": "SECRET_TGT_PASS_XYZ",
+            },
+            "selected_tables": ["departments", "employees"],
+            "app_mode": "mode1",
+        },
+    )
+    assert mig2.status_code == 200
+    run2_id = mig2.json()["job_id"]
+    for _ in range(40):
+        if client.get(f"/api/migrate/{run2_id}").json()["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    # 6. Verify both runs exist in history.db and NO username/password appears anywhere in history.db
+    hist_db = tmp_path / "data" / "history.db"
+    assert hist_db.exists()
+    raw_bytes = hist_db.read_bytes()
+    for secret in (
+        b"SECRET_SRC_USER_XYZ",
+        b"SECRET_SRC_PASS_XYZ",
+        b"SECRET_TGT_USER_XYZ",
+        b"SECRET_TGT_PASS_XYZ",
+    ):
+        assert secret not in raw_bytes
+
+    all_runs = client.get("/api/history").json()["runs"]
+    assert len(all_runs) == 2
+    assert all_runs[0]["run_id"] == run2_id  # newest first
+    assert all_runs[0]["run_type"] == "Migrated and validated"
+    assert all_runs[1]["run_id"] == run1_id
+    assert all_runs[1]["run_type"] == "Validated only"
+
+    # 7. Filters work cleanly
+    assert len(client.get("/api/history?run_type=Validated%20only").json()["runs"]) == 1
+    assert len(client.get("/api/history?status=all_correct").json()["runs"]) == 1
+    assert len(client.get("/api/history?status=has_failures").json()["runs"]) == 1
+    assert len(client.get("/api/history?db=hist_target").json()["runs"]) == 2
+    assert len(client.get("/api/history?db=does_not_exist").json()["runs"]) == 0
+
+    # 8. Open saved run & export CSV / JSON
+    saved1 = client.get(f"/api/history/{run1_id}").json()
+    assert saved1["is_history_view"] is True
+    assert saved1["summary"]["total_tables"] == 2
+    assert saved1["summary"]["failed"] >= 1
+
+    csv_resp = client.get(f"/api/history/{run2_id}/report.csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+
+    json_resp = client.get(f"/api/history/{run2_id}/report.json")
+    assert json_resp.status_code == 200
+    assert json_resp.json()["run_id"] == run2_id
+
+    # 9. Compare two runs shows exact status improvements
+    cmp_resp = client.get(f"/api/history/compare?a={run1_id}&b={run2_id}")
+    assert cmp_resp.status_code == 200
+    cmp_body = cmp_resp.json()
+    assert cmp_body["earlier_run"]["run_id"] == run1_id
+    assert cmp_body["later_run"]["run_id"] == run2_id
+    assert cmp_body["summary"]["improved"] == 2
+    assert cmp_body["summary"]["regressed"] == 0
+    assert len(cmp_body["trend"]) == 2
+    diffs_by_tbl = {d["table_name"]: d for d in cmp_body["table_diffs"]}
+    assert diffs_by_tbl["employees"]["earlier_category"] == "failed"
+    assert diffs_by_tbl["employees"]["later_category"] == "correct"
+    assert diffs_by_tbl["employees"]["change"] == "improved"
+
+    # 10. Delete one run & Clear all work
+    del_one = client.delete(f"/api/history/{run1_id}")
+    assert del_one.status_code == 200
+    assert len(client.get("/api/history").json()["runs"]) == 1
+
+    del_all = client.delete("/api/history")
+    assert del_all.status_code == 200
+    assert del_all.json()["deleted_count"] == 1
+    assert client.get("/api/history").json()["runs"] == []
 
 
 

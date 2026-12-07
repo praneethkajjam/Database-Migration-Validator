@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -33,6 +34,11 @@ from validate import (  # noqa: E402
     STATUS_PARTIAL,
     MigrationValidator,
     TableValidationResult,
+)
+from web.history_store import (  # noqa: E402
+    HistoryStore,
+    SQLiteHistoryAdapter,
+    scrub_secrets,
 )
 from web.sample_data import (  # noqa: E402
     DEFAULT_SAMPLE_DB_NAME,
@@ -131,6 +137,12 @@ def _sanitize_secret(text: str, *secrets: str) -> str:
     return cleaned
 
 
+class ModeSwitchRequest(BaseModel):
+    """Request body for updating the active UI mode."""
+
+    mode: str | None = "mode1"
+
+
 class TargetPlanRequest(BaseModel):
     """Request body for resolving optional target DB naming & same-server collision checks."""
 
@@ -149,6 +161,7 @@ class MigrateRequest(BaseModel):
     target_folder: str | None = None
     confirm_create: bool | None = None
     existing_table_policy: str = "replace"  # "replace" | "skip"
+    app_mode: str | None = None
 
 
 class ValidateRequest(BaseModel):
@@ -158,6 +171,7 @@ class ValidateRequest(BaseModel):
     target: ConnectionPayload | None = None
     selected_tables: list[str] | None = None
     sample_size: int = Field(default=100, ge=1, le=5000)
+    app_mode: str | None = None
 
 
 class CreateSampleDbRequest(BaseModel):
@@ -194,9 +208,31 @@ class _AppState:
         self.database_created: bool = False
         self.same_server: bool = False
         self.created_by_app: bool = False
+        self.current_mode: str = "mode1"
 
 
 STATE = _AppState()
+HISTORY_STORE: HistoryStore = SQLiteHistoryAdapter()
+
+
+def _normalize_mode(mode: str | None) -> str:
+    raw = (mode or "mode1").strip().lower()
+    if raw in {"demo", "mode3"}:
+        return "mode3"
+    if raw == "mode2":
+        return "mode2"
+    if raw == "landing":
+        return "landing"
+    return "mode1"
+
+
+def _require_mode1(explicit_mode: str | None = None) -> None:
+    active = _normalize_mode(explicit_mode) if explicit_mode is not None else STATE.current_mode
+    if active in {"mode2", "mode3"}:
+        raise HTTPException(
+            status_code=403,
+            detail="History is available only in Mode 1.",
+        )
 
 
 def _empty_connection_dict() -> dict[str, Any]:
@@ -377,6 +413,86 @@ def _merge_by_table(
     return merged
 
 
+def _record_history_run(
+    *,
+    run_id: str,
+    started_at: str,
+    ended_at: str,
+    duration_seconds: float,
+    run_type: str,
+    src_cfg: ConnectionConfig,
+    tgt_cfg: ConnectionConfig,
+    target_database_name: str | None,
+    created_by_app: bool,
+    same_server: bool,
+    val_results: list[TableValidationResult],
+    mig_results: list[TableMigrationResult],
+    extra_target_tables: list[str] | None,
+) -> None:
+    """Persist a sanitized Mode 1 run record to history.db (never stores user or password)."""
+    payload = _build_results_payload(
+        val_results,
+        mig_results,
+        ended_at,
+        is_demo=False,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+        run_mode="migrated_and_validated" if run_type != "Validated only" else "validated_only",
+        run_id=run_id,
+        extra_target_tables=extra_target_tables,
+        target_database_name=target_database_name,
+        database_created=created_by_app,
+        same_server=same_server,
+        created_by_app=created_by_app,
+    )
+    sanitized_rows: list[dict[str, Any]] = []
+    for row in payload["results"]:
+        copied = dict(row)
+        copied["error_message"] = scrub_secrets(
+            copied.get("error_message") or "",
+            src_cfg.password,
+            tgt_cfg.password,
+            src_cfg.user,
+            tgt_cfg.user,
+        )
+        copied["error_notes"] = scrub_secrets(
+            copied.get("error_notes") or "",
+            src_cfg.password,
+            tgt_cfg.password,
+            src_cfg.user,
+            tgt_cfg.user,
+        )
+        sanitized_rows.append(copied)
+
+    HISTORY_STORE.save_run(
+        {
+            "run_id": run_id,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "duration_seconds": duration_seconds,
+            "run_type": run_type,
+            "source": {
+                "db_type": src_cfg.db_type,
+                "host": "" if src_cfg.db_type == "sqlite" else (src_cfg.host or ""),
+                "port": None if src_cfg.db_type == "sqlite" else src_cfg.port,
+                "database": src_cfg.database or "",
+            },
+            "target": {
+                "db_type": tgt_cfg.db_type,
+                "host": "" if tgt_cfg.db_type == "sqlite" else (tgt_cfg.host or ""),
+                "port": None if tgt_cfg.db_type == "sqlite" else tgt_cfg.port,
+                "database": target_database_name or tgt_cfg.database or "",
+                "created_by_app": bool(created_by_app),
+            },
+            "same_server": bool(same_server),
+            "summary": payload["summary"],
+            "results": sanitized_rows,
+            "extra_target_tables": list(extra_target_tables or []),
+            "app_version": app.version,
+        }
+    )
+
+
 def _run_migration_job(
     job_id: str,
     source_cfg: ConnectionConfig,
@@ -388,7 +504,12 @@ def _run_migration_job(
     target_database_name: str | None = None,
     database_created: bool = False,
     same_server: bool = False,
+    effective_mode: str = "mode1",
+    started_at: str | None = None,
 ) -> None:
+    run_started_iso = started_at or datetime.now(timezone.utc).isoformat()
+    run_start_mono = time.perf_counter()
+
     def _on_progress(done: int, total: int, tbl: str, state: str) -> None:
         pct = int((done / max(total, 1)) * 75) if total > 0 else 0
         _update_job(
@@ -460,15 +581,16 @@ def _run_migration_job(
             extra_tables = _compute_extra_target_tables(src, tgt)
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        duration_sec = round(max(time.perf_counter() - run_start_mono, 0.0), 3)
         with STATE.lock:
             if retry_failed_only and STATE.validation_results:
-                STATE.migration_results = _merge_by_table(
-                    STATE.migration_results, mig_results
-                )
-                STATE.validation_results = _merge_by_table(
-                    STATE.validation_results, val_results
-                )
+                merged_mig = _merge_by_table(STATE.migration_results, mig_results)
+                merged_val = _merge_by_table(STATE.validation_results, val_results)
+                STATE.migration_results = merged_mig
+                STATE.validation_results = merged_val
             else:
+                merged_mig = mig_results
+                merged_val = val_results
                 STATE.migration_results = mig_results
                 STATE.validation_results = val_results
             STATE.last_source = source_cfg
@@ -484,6 +606,25 @@ def _run_migration_job(
                 STATE.database_created = bool(database_created)
                 STATE.created_by_app = bool(database_created)
             STATE.same_server = bool(same_server)
+            history_created_flag = STATE.created_by_app
+            history_tgt_name = STATE.target_database_name
+
+        if effective_mode == "mode1":
+            _record_history_run(
+                run_id=job_id,
+                started_at=run_started_iso,
+                ended_at=now_iso,
+                duration_seconds=duration_sec,
+                run_type="Retry failed" if retry_failed_only else "Migrated and validated",
+                src_cfg=source_cfg,
+                tgt_cfg=target_cfg,
+                target_database_name=history_tgt_name,
+                created_by_app=history_created_flag,
+                same_server=bool(same_server),
+                val_results=merged_val,
+                mig_results=merged_mig,
+                extra_target_tables=extra_tables,
+            )
 
         _update_job(
             job_id,
@@ -577,6 +718,8 @@ def _start_migration_job(
         tgt_fp = _get_cached_fingerprint(tgt_cfg)
         same_server = bool(detect_same_server(src_cfg, tgt_cfg, src_fp, tgt_fp)["same_server"])
 
+    effective_mode = _normalize_mode(req.app_mode) if req.app_mode is not None else STATE.current_mode
+    started_at_iso = datetime.now(timezone.utc).isoformat()
     job_id = str(uuid.uuid4())
     job_record = {
         "job_id": job_id,
@@ -590,7 +733,7 @@ def _start_migration_job(
         "percent": 0,
         "message": "Migrating tables...",
         "error": None,
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": started_at_iso,
         "finished_at": None,
         "target_database_name": resolved_tgt_name,
         "database_created": database_created,
@@ -614,6 +757,8 @@ def _start_migration_job(
         resolved_tgt_name,
         database_created,
         same_server,
+        effective_mode,
+        started_at_iso,
     )
     return {
         "job_id": job_id,
@@ -727,6 +872,8 @@ def _run_demo_job(job_id: str) -> None:
 
 
 def _start_demo_job(background_tasks: BackgroundTasks, reset: bool = False) -> dict[str, Any]:
+    with STATE.lock:
+        STATE.current_mode = "mode3"
     if reset:
         reset_demo_directory(Path(DEMO_DIR_NAME))
         with STATE.lock:
@@ -946,9 +1093,167 @@ def get_migration_progress(job_id: str) -> dict[str, Any]:
         return dict(job)
 
 
+@app.post("/api/mode")
+def set_active_mode(req: ModeSwitchRequest) -> dict[str, Any]:
+    """Update the active UI mode so Mode 1-only features (History) can be gated."""
+    normalized = _normalize_mode(req.mode)
+    with STATE.lock:
+        STATE.current_mode = normalized
+    return {"mode": normalized}
+
+
+@app.get("/api/history")
+def list_history_runs(
+    run_type: str | None = Query(default=None),
+    db: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    mode: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """List Mode 1 migration/validation history runs (newest first)."""
+    _require_mode1(mode)
+    runs = HISTORY_STORE.list_runs(
+        run_type=run_type,
+        db_query=db,
+        status_filter=status,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    return {"runs": runs}
+
+
+@app.get("/api/history/compare")
+def compare_history_runs(
+    a: str = Query(...),
+    b: str = Query(...),
+    mode: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Compare two saved Mode 1 runs and return status changes and trend data."""
+    _require_mode1(mode)
+    try:
+        return HISTORY_STORE.compare_runs(a, b)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"History run '{exc.args[0]}' not found.") from exc
+
+
+@app.get("/api/history/{run_id}")
+def get_history_run(run_id: str, mode: str | None = Query(default=None)) -> dict[str, Any]:
+    """Return full saved dashboard payload for one Mode 1 history run."""
+    _require_mode1(mode)
+    entry = HISTORY_STORE.get_run(run_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"History run '{run_id}' not found.")
+    tgt_name = entry["target"]["database"]
+    created_by_app = bool(entry["target"]["created_by_app"])
+    return {
+        "has_results": len(entry["results"]) > 0,
+        "is_demo": False,
+        "is_history_view": True,
+        "run_id": entry["run_id"],
+        "run_mode": "validated_only" if entry["run_type"] == "Validated only" else "migrated_and_validated",
+        "run_label": entry["run_type"],
+        "generated_at": entry["ended_at"],
+        "started_at": entry["started_at"],
+        "ended_at": entry["ended_at"],
+        "duration_seconds": entry["duration_seconds"],
+        "extra_target_tables": entry["extra_target_tables"],
+        "target_database_name": tgt_name,
+        "database_created": created_by_app,
+        "same_server": entry["same_server"],
+        "created_by_app": created_by_app,
+        "source": entry["source"],
+        "target": entry["target"],
+        "app_version": entry["app_version"],
+        "summary": entry["summary"],
+        "results": entry["results"],
+        "manual_check": None,
+    }
+
+
+@app.get("/api/history/{run_id}/report.csv")
+def download_history_report_csv(
+    run_id: str,
+    mode: str | None = Query(default=None),
+) -> Response:
+    """Download a CSV validation report for a saved Mode 1 history run."""
+    _require_mode1(mode)
+    entry = HISTORY_STORE.get_run(run_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"History run '{run_id}' not found.")
+    payload = {
+        "results": entry["results"],
+        "target_database_name": entry["target"]["database"],
+        "same_server": entry["same_server"],
+        "created_by_app": entry["target"]["created_by_app"],
+    }
+    csv_text = _build_csv_report_text(payload)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="history_{run_id}.csv"'
+        },
+    )
+
+
+@app.get("/api/history/{run_id}/report.json")
+def download_history_report_json(
+    run_id: str,
+    mode: str | None = Query(default=None),
+) -> JSONResponse:
+    """Download a JSON validation report for a saved Mode 1 history run."""
+    _require_mode1(mode)
+    entry = HISTORY_STORE.get_run(run_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"History run '{run_id}' not found.")
+    return JSONResponse(
+        content={
+            "run_id": entry["run_id"],
+            "run_type": entry["run_type"],
+            "started_at": entry["started_at"],
+            "ended_at": entry["ended_at"],
+            "duration_seconds": entry["duration_seconds"],
+            "target_database_name": entry["target"]["database"],
+            "database_created": bool(entry["target"]["created_by_app"]),
+            "same_server": bool(entry["same_server"]),
+            "created_by_app": bool(entry["target"]["created_by_app"]),
+            "app_version": entry["app_version"],
+            "source": entry["source"],
+            "target": entry["target"],
+            "summary": entry["summary"],
+            "results": entry["results"],
+        },
+        headers={
+            "Content-Disposition": f'attachment; filename="history_{run_id}.json"'
+        },
+    )
+
+
+@app.delete("/api/history/{run_id}")
+def delete_history_run(run_id: str, mode: str | None = Query(default=None)) -> dict[str, Any]:
+    """Delete one saved Mode 1 history run."""
+    _require_mode1(mode)
+    removed = HISTORY_STORE.delete_run(run_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"History run '{run_id}' not found.")
+    return {"ok": True, "deleted": run_id}
+
+
+@app.delete("/api/history")
+def clear_all_history(mode: str | None = Query(default=None)) -> dict[str, Any]:
+    """Clear all saved Mode 1 history runs."""
+    _require_mode1(mode)
+    deleted_count = HISTORY_STORE.clear_all()
+    return {"ok": True, "deleted_count": deleted_count}
+
+
 @app.post("/api/validate")
 def run_validation(req: ValidateRequest) -> dict[str, Any]:
     """Read-only validation: compare existing source and target tables without writing."""
+    started_at_iso = datetime.now(timezone.utc).isoformat()
+    start_mono = time.perf_counter()
+    effective_mode = _normalize_mode(req.app_mode) if req.app_mode is not None else STATE.current_mode
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
 
     src_fp = _get_cached_fingerprint(src_cfg) or fetch_server_fingerprint(src_cfg)
@@ -1004,6 +1309,7 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Validation failed: {safe_err}") from exc
 
     now_iso = datetime.now(timezone.utc).isoformat()
+    duration_sec = round(max(time.perf_counter() - start_mono, 0.0), 3)
     run_id = str(uuid.uuid4())
     resolved_tgt_name = (tgt_cfg.database or "").strip() or None
     with STATE.lock:
@@ -1020,6 +1326,23 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
         STATE.database_created = False
         STATE.created_by_app = False
         STATE.same_server = same_server
+
+    if effective_mode == "mode1":
+        _record_history_run(
+            run_id=run_id,
+            started_at=started_at_iso,
+            ended_at=now_iso,
+            duration_seconds=duration_sec,
+            run_type="Validated only",
+            src_cfg=src_cfg,
+            tgt_cfg=tgt_cfg,
+            target_database_name=resolved_tgt_name,
+            created_by_app=False,
+            same_server=same_server,
+            val_results=val_results,
+            mig_results=[],
+            extra_target_tables=extra_tables,
+        )
 
     return _build_results_payload(
         val_results,
@@ -1150,34 +1473,10 @@ def download_sample_data_sql(dialect: str | None = Query(default=None)) -> Respo
     )
 
 
-@app.get("/api/report.csv")
-def download_report_csv(
-    status: list[str] | None = Query(default=None),
-) -> Response:
-    """Download the latest validation results as a CSV file."""
-    with STATE.lock:
-        val_results = list(STATE.validation_results)
-        mig_results = list(STATE.migration_results)
-        is_demo = STATE.is_demo
-        src_cfg = STATE.last_source
-        tgt_cfg = STATE.last_target
-        target_db_name = STATE.target_database_name
-        database_created = STATE.database_created
-        same_server = STATE.same_server
-        created_by_app = STATE.created_by_app
-
-    payload = _build_results_payload(
-        val_results,
-        mig_results,
-        None,
-        is_demo=is_demo,
-        src_cfg=src_cfg,
-        tgt_cfg=tgt_cfg,
-        target_database_name=target_db_name,
-        database_created=database_created,
-        same_server=same_server,
-        created_by_app=created_by_app,
-    )
+def _build_csv_report_text(
+    payload: dict[str, Any],
+    status: list[str] | None = None,
+) -> str:
     rows = payload["results"]
     if status:
         allowed = set(status)
@@ -1214,15 +1513,46 @@ def download_report_csv(
                 f"{row['source_col_count']}/{row['target_col_count']}",
                 f"{row['sample_mismatches']}/{row['sample_checked']}",
                 row["duration_seconds"] if row["duration_seconds"] is not None else "",
-                row["error_notes"],
+                row.get("error_notes") or row.get("error_message") or "",
                 tgt_label,
                 same_srv_label,
                 created_label,
             ]
         )
+    return buf.getvalue()
 
+
+@app.get("/api/report.csv")
+def download_report_csv(
+    status: list[str] | None = Query(default=None),
+) -> Response:
+    """Download the latest validation results as a CSV file."""
+    with STATE.lock:
+        val_results = list(STATE.validation_results)
+        mig_results = list(STATE.migration_results)
+        is_demo = STATE.is_demo
+        src_cfg = STATE.last_source
+        tgt_cfg = STATE.last_target
+        target_db_name = STATE.target_database_name
+        database_created = STATE.database_created
+        same_server = STATE.same_server
+        created_by_app = STATE.created_by_app
+
+    payload = _build_results_payload(
+        val_results,
+        mig_results,
+        None,
+        is_demo=is_demo,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+        target_database_name=target_db_name,
+        database_created=database_created,
+        same_server=same_server,
+        created_by_app=created_by_app,
+    )
+    csv_text = _build_csv_report_text(payload, status)
     return Response(
-        content=buf.getvalue(),
+        content=csv_text,
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": 'attachment; filename="migration_validation_report.csv"'
@@ -1292,6 +1622,8 @@ def _public_demo_db_entry(entry: dict[str, Any], include_tables: bool = False) -
 @app.post("/api/mode2/create-sample-db")
 def mode2_create_sample_db(req: CreateSampleDbRequest) -> dict[str, Any]:
     """Mode 2: Create a seeded sample source DB or an empty target DB on the user's server."""
+    with STATE.lock:
+        STATE.current_mode = "mode2"
     role = (req.role or "source").strip().lower()
     if role not in {"source", "target"}:
         role = "source"

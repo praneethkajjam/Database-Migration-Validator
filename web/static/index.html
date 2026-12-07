@@ -257,6 +257,16 @@
           </div>
         </header>
 
+        <!-- Mode 1 Only Tabs (Results | History) -->
+        <div class="mode1-tabs-bar hidden" id="mode1-tabs-bar" role="tablist" aria-label="Mode 1 Workspace Tabs">
+          <button type="button" class="tab-btn active" id="tab-btn-results" role="tab" aria-selected="true">
+            Results
+          </button>
+          <button type="button" class="tab-btn" id="tab-btn-history" role="tab" aria-selected="false">
+            History
+          </button>
+        </div>
+
         <!-- Demo Step-by-Step Progress Card -->
         <section class="card progress-card hidden" id="progress-panel">
           <div id="demo-stepper" class="demo-stepper hidden">
@@ -485,6 +495,21 @@
 
         <!-- Dashboard Content -->
         <div id="dashboard-content" class="hidden">
+          <!-- Saved History Run Banner (only shown when viewing a saved run) -->
+          <div class="saved-run-banner hidden" id="saved-run-banner">
+            <div class="saved-run-info">
+              <strong id="saved-run-title">Saved result</strong>
+              <span id="saved-run-sub" class="muted-small"></span>
+            </div>
+            <div class="saved-run-actions">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-saved-back-history">← Back to History</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-saved-rerun">Re-run with same settings</button>
+              <a href="#" class="btn btn-xs btn-outline" id="btn-saved-csv">Download CSV</a>
+              <a href="#" class="btn btn-xs btn-outline" id="btn-saved-json">Download JSON</a>
+              <button type="button" class="btn btn-xs btn-danger-outline" id="btn-saved-delete">Delete this run</button>
+            </div>
+          </div>
+
           <!-- Run Provenance Label -->
           <div class="run-provenance-bar hidden" id="run-provenance-banner">
             <span class="provenance-badge" id="provenance-label">Migrated and validated</span>
@@ -653,6 +678,108 @@
             </div>
           </section>
         </div>
+
+        <!-- Mode 1 History Panel (hidden in Mode 2 & Mode 3) -->
+        <section id="history-panel" class="history-panel hidden" aria-label="Mode 1 Run History">
+          <div class="card history-header-card">
+            <div class="history-header-top">
+              <div>
+                <h3>Run History</h3>
+                <p class="history-privacy-note">History is stored only on this computer.</p>
+              </div>
+              <div class="history-header-actions">
+                <button type="button" class="btn btn-outline" id="btn-toggle-compare">Compare two runs</button>
+                <button type="button" class="btn btn-danger-outline" id="btn-clear-history">Clear all history</button>
+              </div>
+            </div>
+
+            <div class="history-filters-grid">
+              <select id="history-filter-type" class="input" aria-label="Filter by run type">
+                <option value="all">All run types</option>
+                <option value="Migrated and validated">Migrated and validated</option>
+                <option value="Validated only">Validated only</option>
+                <option value="Retry failed">Retry failed</option>
+              </select>
+              <input type="search" id="history-filter-db" class="input" placeholder="Source or target database name..." />
+              <select id="history-filter-status" class="input" aria-label="Filter by status">
+                <option value="">All statuses</option>
+                <option value="all_correct">All correct</option>
+                <option value="has_failures">Has failures</option>
+              </select>
+              <input type="date" id="history-filter-from" class="input" aria-label="From date" />
+              <input type="date" id="history-filter-to" class="input" aria-label="To date" />
+              <button type="button" class="btn btn-outline" id="btn-history-reset-filters">Reset</button>
+            </div>
+          </div>
+
+          <!-- Compare two runs panel -->
+          <div class="card history-compare-card hidden" id="history-compare-card">
+            <div class="results-header">
+              <div>
+                <h3>Compare Two Runs</h3>
+                <p class="muted-small">Select two runs of the same source and target to see table status changes and success trend.</p>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-close-compare">Close</button>
+            </div>
+            <div class="compare-selectors">
+              <div class="form-group flex-1">
+                <label for="compare-run-a">Run A</label>
+                <select id="compare-run-a" class="input"></select>
+              </div>
+              <div class="form-group flex-1">
+                <label for="compare-run-b">Run B (same source &amp; target)</label>
+                <select id="compare-run-b" class="input"></select>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-run-compare">Compare</button>
+            </div>
+            <div id="compare-results-box" class="hidden">
+              <div class="compare-summary-row" id="compare-summary-pills"></div>
+              <div class="compare-trend-wrap">
+                <h4>Success % Trend Across Runs</h4>
+                <div class="trend-chart-box">
+                  <canvas id="history-trend-chart"></canvas>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="results-table">
+                  <thead>
+                    <tr>
+                      <th>Table</th>
+                      <th>Earlier Run</th>
+                      <th>Later Run</th>
+                      <th>Change</th>
+                    </tr>
+                  </thead>
+                  <tbody id="compare-diff-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- History Runs Table / Empty State -->
+          <div class="card history-list-card">
+            <div id="history-empty-state" class="history-empty-state hidden">
+              <p>No runs yet. Your Mode 1 runs will appear here.</p>
+            </div>
+            <div class="table-scroll" id="history-table-wrap">
+              <table class="results-table history-table">
+                <thead>
+                  <tr>
+                    <th>Date / Time</th>
+                    <th>Run Type</th>
+                    <th>Source</th>
+                    <th>Target</th>
+                    <th>Correct / Partial / Failed</th>
+                    <th class="num">Success %</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>

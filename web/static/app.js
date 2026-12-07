@@ -19,6 +19,11 @@
     latestPayload: null,
     latestTargetPlan: null,
     planDebounceTimer: null,
+    mode1Tab: "results",
+    historyRuns: [],
+    viewingSavedRun: null,
+    historyTrendChart: null,
+    historyFilterTimer: null,
     donutChart: null,
     barChart: null,
     pollTimer: null,
@@ -172,6 +177,39 @@
 
     // Check it manually panel
     manualCheckPanel: document.getElementById("manual-check-panel"),
+
+    // Mode 1 History elements
+    mode1TabsBar: document.getElementById("mode1-tabs-bar"),
+    tabBtnResults: document.getElementById("tab-btn-results"),
+    tabBtnHistory: document.getElementById("tab-btn-history"),
+    savedRunBanner: document.getElementById("saved-run-banner"),
+    savedRunTitle: document.getElementById("saved-run-title"),
+    savedRunSub: document.getElementById("saved-run-sub"),
+    btnSavedBackHistory: document.getElementById("btn-saved-back-history"),
+    btnSavedRerun: document.getElementById("btn-saved-rerun"),
+    btnSavedCsv: document.getElementById("btn-saved-csv"),
+    btnSavedJson: document.getElementById("btn-saved-json"),
+    btnSavedDelete: document.getElementById("btn-saved-delete"),
+    historyPanel: document.getElementById("history-panel"),
+    btnToggleCompare: document.getElementById("btn-toggle-compare"),
+    btnClearHistory: document.getElementById("btn-clear-history"),
+    historyFilterType: document.getElementById("history-filter-type"),
+    historyFilterDb: document.getElementById("history-filter-db"),
+    historyFilterStatus: document.getElementById("history-filter-status"),
+    historyFilterFrom: document.getElementById("history-filter-from"),
+    historyFilterTo: document.getElementById("history-filter-to"),
+    btnHistoryResetFilters: document.getElementById("btn-history-reset-filters"),
+    historyCompareCard: document.getElementById("history-compare-card"),
+    btnCloseCompare: document.getElementById("btn-close-compare"),
+    compareRunA: document.getElementById("compare-run-a"),
+    compareRunB: document.getElementById("compare-run-b"),
+    btnRunCompare: document.getElementById("btn-run-compare"),
+    compareResultsBox: document.getElementById("compare-results-box"),
+    compareSummaryPills: document.getElementById("compare-summary-pills"),
+    compareDiffTbody: document.getElementById("compare-diff-tbody"),
+    historyEmptyState: document.getElementById("history-empty-state"),
+    historyTableWrap: document.getElementById("history-table-wrap"),
+    historyTbody: document.getElementById("history-tbody"),
     manualSrcDetails: document.getElementById("manual-src-details"),
     manualTgtDetails: document.getElementById("manual-tgt-details"),
     manualSrcInstructions: document.getElementById("manual-src-instructions"),
@@ -365,12 +403,33 @@
     updateMode2Buttons();
   }
 
+  function syncServerMode(mode) {
+    fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: mode || "landing" }),
+    }).catch(() => {});
+  }
+
+  function updateMode1TabsVisibility() {
+    const isMode1 = state.mode === "mode1";
+    if (els.mode1TabsBar) els.mode1TabsBar.classList.toggle("hidden", !isMode1);
+    if (!isMode1) {
+      state.mode1Tab = "results";
+      state.viewingSavedRun = null;
+      if (els.historyPanel) els.historyPanel.classList.add("hidden");
+      if (els.savedRunBanner) els.savedRunBanner.classList.add("hidden");
+    }
+  }
+
   function switchToLanding(event) {
     if (event) event.preventDefault();
     stopPolling();
     setBusy(false);
     showGlobalAlert("");
     state.mode = null;
+    updateMode1TabsVisibility();
+    syncServerMode("landing");
     els.workspaceView.classList.add("hidden");
     els.landingView.classList.remove("hidden");
   }
@@ -380,11 +439,13 @@
     stopPolling();
     showGlobalAlert("");
     state.mode = mode;
+    syncServerMode(mode);
 
     els.landingView.classList.add("hidden");
     els.workspaceView.classList.remove("hidden");
     els.mode2Panel.classList.add("hidden");
     els.progressPanel.classList.add("hidden");
+    updateMode1TabsVisibility();
 
     if (mode === "demo") {
       els.activeModePill.textContent = "Demo Mode";
@@ -412,17 +473,7 @@
       if (prevMode !== "mode1") {
         resetSidebarForms();
       }
-      if (
-        !state.latestPayload ||
-        !state.latestPayload.has_results ||
-        state.latestPayload.is_demo
-      ) {
-        els.emptyState.classList.remove("hidden");
-        els.dashboardContent.classList.add("hidden");
-        els.btnDownloadCsvTop.classList.add("hidden");
-      } else {
-        renderDashboard(state.latestPayload);
-      }
+      switchMode1Tab("results");
     } else if (mode === "mode2") {
       els.activeModePill.textContent = "Mode 2: Sample Server DB";
       els.appShell.classList.remove("demo-layout");
@@ -950,6 +1001,7 @@
     }
 
     setBusy(true);
+    state.viewingSavedRun = null;
     const payload = {
       source: srcCfg,
       target: tgtCfg,
@@ -958,6 +1010,7 @@
       target_folder: tgtFolder,
       confirm_create: confirmCreate,
       existing_table_policy: existingTablePolicy,
+      app_mode: state.mode === "mode2" ? "mode2" : "mode1",
     };
 
     try {
@@ -1016,12 +1069,14 @@
           source: readConnectionConfig("source"),
           target: readConnectionConfig("target"),
           selected_tables: selectedTables,
+          app_mode: state.mode === "mode2" ? "mode2" : "mode1",
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      state.viewingSavedRun = null;
       els.progressTitle.textContent = "Validation Complete";
       els.progressFill.style.width = "100%";
       els.progressFill.classList.add("done");
@@ -1065,6 +1120,44 @@
     els.emptyState.classList.add("hidden");
     els.dashboardContent.classList.remove("hidden");
     els.btnDownloadCsvTop.classList.remove("hidden");
+
+    if (els.savedRunBanner) {
+      if (payload.is_history_view && payload.run_id) {
+        const dtStr = payload.generated_at
+          ? new Date(payload.generated_at).toLocaleString()
+          : "";
+        els.savedRunBanner.classList.remove("hidden");
+        els.savedRunTitle.textContent = dtStr
+          ? `Saved result from ${dtStr}`
+          : "Saved result";
+        const srcDesc = payload.source
+          ? `${payload.source.db_type}:${payload.source.database}`
+          : "";
+        const tgtDesc = payload.target
+          ? `${payload.target.db_type}:${payload.target.database}`
+          : "";
+        els.savedRunSub.textContent = [
+          payload.run_label || "",
+          srcDesc && tgtDesc ? `${srcDesc} → ${tgtDesc}` : "",
+          payload.duration_seconds !== undefined
+            ? `Duration: ${payload.duration_seconds}s`
+            : "",
+          payload.app_version ? `App v${payload.app_version}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (els.btnSavedCsv) {
+          els.btnSavedCsv.href = `/api/history/${encodeURIComponent(payload.run_id)}/report.csv`;
+          els.btnSavedCsv.setAttribute("download", `history_${payload.run_id}.csv`);
+        }
+        if (els.btnSavedJson) {
+          els.btnSavedJson.href = `/api/history/${encodeURIComponent(payload.run_id)}/report.json`;
+          els.btnSavedJson.setAttribute("download", `history_${payload.run_id}.json`);
+        }
+      } else {
+        els.savedRunBanner.classList.add("hidden");
+      }
+    }
 
     if (payload.run_label) {
       els.runProvenanceBanner.classList.remove("hidden");
@@ -1805,6 +1898,477 @@
     els.btnCopyTgtSql.addEventListener("click", () =>
       copySqlBlock(els.manualTgtSql, els.btnCopyTgtSql)
     );
+
+    // Mode 1 History tab wiring
+    if (els.tabBtnResults) {
+      els.tabBtnResults.addEventListener("click", () => switchMode1Tab("results"));
+    }
+    if (els.tabBtnHistory) {
+      els.tabBtnHistory.addEventListener("click", () => switchMode1Tab("history"));
+    }
+    if (els.btnSavedBackHistory) {
+      els.btnSavedBackHistory.addEventListener("click", () => {
+        state.viewingSavedRun = null;
+        switchMode1Tab("history");
+      });
+    }
+    if (els.btnSavedRerun) {
+      els.btnSavedRerun.addEventListener("click", () => {
+        if (state.viewingSavedRun) {
+          rerunFromSavedRun(state.viewingSavedRun);
+        }
+      });
+    }
+    if (els.btnSavedDelete) {
+      els.btnSavedDelete.addEventListener("click", async () => {
+        if (state.viewingSavedRun && state.viewingSavedRun.run_id) {
+          const ok = await deleteSavedHistoryRun(state.viewingSavedRun.run_id);
+          if (ok) {
+            state.viewingSavedRun = null;
+            switchMode1Tab("history");
+          }
+        }
+      });
+    }
+    if (els.btnClearHistory) {
+      els.btnClearHistory.addEventListener("click", clearAllHistoryFlow);
+    }
+    if (els.btnToggleCompare) {
+      els.btnToggleCompare.addEventListener("click", () => {
+        if (els.historyCompareCard) {
+          els.historyCompareCard.classList.toggle("hidden");
+          populateCompareSelectors();
+        }
+      });
+    }
+    if (els.btnCloseCompare) {
+      els.btnCloseCompare.addEventListener("click", () => {
+        if (els.historyCompareCard) els.historyCompareCard.classList.add("hidden");
+      });
+    }
+    if (els.compareRunA) {
+      els.compareRunA.addEventListener("change", populateCompareRunBOptions);
+    }
+    if (els.btnRunCompare) {
+      els.btnRunCompare.addEventListener("click", runHistoryCompare);
+    }
+    [
+      els.historyFilterType,
+      els.historyFilterStatus,
+      els.historyFilterFrom,
+      els.historyFilterTo,
+    ]
+      .filter(Boolean)
+      .forEach((ctrl) => ctrl.addEventListener("change", loadHistoryRuns));
+
+    if (els.historyFilterDb) {
+      els.historyFilterDb.addEventListener("input", () => {
+        if (state.historyFilterTimer) clearTimeout(state.historyFilterTimer);
+        state.historyFilterTimer = setTimeout(loadHistoryRuns, 200);
+      });
+    }
+    if (els.btnHistoryResetFilters) {
+      els.btnHistoryResetFilters.addEventListener("click", () => {
+        if (els.historyFilterType) els.historyFilterType.value = "all";
+        if (els.historyFilterDb) els.historyFilterDb.value = "";
+        if (els.historyFilterStatus) els.historyFilterStatus.value = "";
+        if (els.historyFilterFrom) els.historyFilterFrom.value = "";
+        if (els.historyFilterTo) els.historyFilterTo.value = "";
+        loadHistoryRuns();
+      });
+    }
+  }
+
+  function switchMode1Tab(tab) {
+    if (state.mode !== "mode1") {
+      updateMode1TabsVisibility();
+      return;
+    }
+    state.mode1Tab = tab;
+    if (els.tabBtnResults) {
+      els.tabBtnResults.classList.toggle("active", tab === "results");
+      els.tabBtnResults.setAttribute("aria-selected", String(tab === "results"));
+    }
+    if (els.tabBtnHistory) {
+      els.tabBtnHistory.classList.toggle("active", tab === "history");
+      els.tabBtnHistory.setAttribute("aria-selected", String(tab === "history"));
+    }
+
+    if (tab === "history") {
+      els.emptyState.classList.add("hidden");
+      els.dashboardContent.classList.add("hidden");
+      els.progressPanel.classList.add("hidden");
+      els.btnDownloadCsvTop.classList.add("hidden");
+      if (els.historyPanel) els.historyPanel.classList.remove("hidden");
+      loadHistoryRuns();
+      return;
+    }
+
+    if (els.historyPanel) els.historyPanel.classList.add("hidden");
+    const activePayload = state.viewingSavedRun || state.latestPayload;
+    if (!activePayload || !activePayload.has_results || activePayload.is_demo) {
+      els.emptyState.classList.remove("hidden");
+      els.dashboardContent.classList.add("hidden");
+      els.btnDownloadCsvTop.classList.add("hidden");
+    } else {
+      renderDashboard(activePayload);
+    }
+  }
+
+  async function loadHistoryRuns() {
+    if (state.mode !== "mode1") return;
+    const params = new URLSearchParams();
+    if (els.historyFilterType && els.historyFilterType.value !== "all") {
+      params.set("run_type", els.historyFilterType.value);
+    }
+    if (els.historyFilterDb && els.historyFilterDb.value.trim()) {
+      params.set("db", els.historyFilterDb.value.trim());
+    }
+    if (els.historyFilterStatus && els.historyFilterStatus.value) {
+      params.set("status", els.historyFilterStatus.value);
+    }
+    if (els.historyFilterFrom && els.historyFilterFrom.value) {
+      params.set("date_from", els.historyFilterFrom.value);
+    }
+    if (els.historyFilterTo && els.historyFilterTo.value) {
+      params.set("date_to", els.historyFilterTo.value);
+    }
+
+    try {
+      const qs = params.toString();
+      const res = await fetch(`/api/history${qs ? `?${qs}` : ""}`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      state.historyRuns = Array.isArray(data.runs) ? data.runs : [];
+      renderHistoryTable();
+      populateCompareSelectors();
+    } catch (err) {
+      showGlobalAlert(`Could not load history: ${err.message}`);
+    }
+  }
+
+  function formatEndpointLabel(ep) {
+    if (!ep) return "";
+    const dbType = ep.db_type || "";
+    const dbName = ep.database || "";
+    if (dbType === "sqlite") {
+      return `sqlite: ${dbName}`;
+    }
+    const hostPort = ep.host ? `${ep.host}${ep.port ? `:${ep.port}` : ""}` : "";
+    return hostPort ? `${dbType} (${hostPort}) / ${dbName}` : `${dbType}: ${dbName}`;
+  }
+
+  function renderHistoryTable() {
+    if (!els.historyTbody) return;
+    els.historyTbody.innerHTML = "";
+    const runs = state.historyRuns || [];
+
+    if (!runs.length) {
+      if (els.historyEmptyState) els.historyEmptyState.classList.remove("hidden");
+      if (els.historyTableWrap) els.historyTableWrap.classList.add("hidden");
+      return;
+    }
+    if (els.historyEmptyState) els.historyEmptyState.classList.add("hidden");
+    if (els.historyTableWrap) els.historyTableWrap.classList.remove("hidden");
+
+    runs.forEach((run) => {
+      const tr = document.createElement("tr");
+      tr.className = "history-row-clickable";
+      const s = run.summary || {};
+      const badgeClass =
+        run.overall_status === "correct"
+          ? "badge-correct"
+          : run.overall_status === "partial"
+          ? "badge-partial"
+          : "badge-failed";
+      const statusText =
+        run.overall_status === "correct"
+          ? "All Correct"
+          : run.overall_status === "partial"
+          ? "Partial"
+          : "Has Failures";
+      const dtDisplay = run.ended_at ? new Date(run.ended_at).toLocaleString() : "";
+
+      tr.innerHTML = `
+        <td>${escapeHtml(dtDisplay)}</td>
+        <td>${escapeHtml(run.run_type)}</td>
+        <td>${escapeHtml(formatEndpointLabel(run.source))}</td>
+        <td>${escapeHtml(formatEndpointLabel(run.target))}</td>
+        <td>
+          <span class="badge-correct">${s.transferred_correctly ?? 0}</span> /
+          <span class="badge-partial">${s.partially_transferred ?? 0}</span> /
+          <span class="badge-failed">${s.failed ?? 0}</span>
+        </td>
+        <td class="num">${s.success_pct ?? 0}%</td>
+        <td><span class="${badgeClass}">${statusText}</span></td>
+        <td class="history-actions-cell">
+          <button type="button" class="btn btn-xs btn-outline js-hist-open">Open</button>
+          <button type="button" class="btn btn-xs btn-outline js-hist-rerun">Re-run</button>
+          <a class="btn btn-xs btn-outline" href="/api/history/${encodeURIComponent(run.run_id)}/report.csv" download="history_${escapeHtml(run.run_id)}.csv">CSV</a>
+          <a class="btn btn-xs btn-outline" href="/api/history/${encodeURIComponent(run.run_id)}/report.json" download="history_${escapeHtml(run.run_id)}.json">JSON</a>
+          <button type="button" class="btn btn-xs btn-danger-outline js-hist-del">Delete</button>
+        </td>
+      `;
+
+      tr.addEventListener("click", (evt) => {
+        if (evt.target.closest("button, a")) return;
+        openSavedHistoryRun(run.run_id);
+      });
+      tr.querySelector(".js-hist-open").addEventListener("click", () =>
+        openSavedHistoryRun(run.run_id)
+      );
+      tr.querySelector(".js-hist-rerun").addEventListener("click", () =>
+        rerunFromSavedRun(run)
+      );
+      tr.querySelector(".js-hist-del").addEventListener("click", async () => {
+        const deleted = await deleteSavedHistoryRun(run.run_id);
+        if (deleted) loadHistoryRuns();
+      });
+
+      els.historyTbody.appendChild(tr);
+    });
+  }
+
+  async function openSavedHistoryRun(runId) {
+    try {
+      const res = await fetch(`/api/history/${encodeURIComponent(runId)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      state.viewingSavedRun = data;
+      switchMode1Tab("results");
+    } catch (err) {
+      showGlobalAlert(`Could not open saved run: ${err.message}`);
+    }
+  }
+
+  function rerunFromSavedRun(entry) {
+    if (!entry) return;
+    state.viewingSavedRun = null;
+    applyConnectionToSidebar("source", {
+      db_type: entry.source?.db_type || "",
+      host: entry.source?.host || "",
+      port: entry.source?.port ?? null,
+      user: "",
+      password: "",
+      database: entry.source?.database || "",
+    });
+    applyConnectionToSidebar("target", {
+      db_type: entry.target?.db_type || "",
+      host: entry.target?.host || "",
+      port: entry.target?.port ?? null,
+      user: "",
+      password: "",
+      database: entry.target?.database || "",
+    });
+    els.sourceUser.value = "";
+    els.sourcePassword.value = "";
+    els.targetUser.value = "";
+    els.targetPassword.value = "";
+    state.sourceTestedOk = false;
+    state.targetTestedOk = false;
+    updateTestButtonState("source");
+    updateTestButtonState("target");
+    updateValidateOnlyButtonState();
+    switchMode1Tab("results");
+    refreshTargetPlan();
+
+    const needsCreds =
+      (entry.source?.db_type && entry.source.db_type !== "sqlite") ||
+      (entry.target?.db_type && entry.target.db_type !== "sqlite");
+    showGlobalAlert(
+      needsCreds
+        ? "Settings loaded from saved run (username and password left empty for security). Enter your username and password, test both connections, then run."
+        : "Settings loaded from saved run. Click Test Connection and run when ready."
+    );
+  }
+
+  async function deleteSavedHistoryRun(runId) {
+    const confirmed = await openConfirmModal(
+      "Delete saved run?",
+      "Remove this saved run from local history?",
+      "Delete"
+    );
+    if (!confirmed) return false;
+    try {
+      const res = await fetch(`/api/history/${encodeURIComponent(runId)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      return true;
+    } catch (err) {
+      showGlobalAlert(`Could not delete run: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function clearAllHistoryFlow() {
+    const confirmed = await openConfirmModal(
+      "Clear all history?",
+      "Delete all saved Mode 1 runs from this computer? This cannot be undone.",
+      "Clear all history"
+    );
+    if (!confirmed) return;
+    try {
+      const res = await fetch("/api/history", { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      state.viewingSavedRun = null;
+      if (els.compareResultsBox) els.compareResultsBox.classList.add("hidden");
+      loadHistoryRuns();
+    } catch (err) {
+      showGlobalAlert(`Could not clear history: ${err.message}`);
+    }
+  }
+
+  function _runLabelOption(run) {
+    const dt = run.ended_at ? new Date(run.ended_at).toLocaleString() : "";
+    return `${dt} · ${run.run_type} · ${run.source.database} → ${run.target.database} (${run.summary.success_pct}%)`;
+  }
+
+  function populateCompareSelectors() {
+    if (!els.compareRunA || !els.compareRunB) return;
+    const runs = state.historyRuns || [];
+    const prevA = els.compareRunA.value;
+    els.compareRunA.innerHTML = "";
+    runs.forEach((run) => {
+      const opt = document.createElement("option");
+      opt.value = run.run_id;
+      opt.textContent = _runLabelOption(run);
+      els.compareRunA.appendChild(opt);
+    });
+    if (prevA && runs.some((r) => r.run_id === prevA)) {
+      els.compareRunA.value = prevA;
+    }
+    populateCompareRunBOptions();
+  }
+
+  function populateCompareRunBOptions() {
+    if (!els.compareRunA || !els.compareRunB) return;
+    const runs = state.historyRuns || [];
+    const runA = runs.find((r) => r.run_id === els.compareRunA.value) || runs[0];
+    els.compareRunB.innerHTML = "";
+    if (!runA) return;
+    const matching = runs.filter(
+      (r) =>
+        r.run_id !== runA.run_id &&
+        r.source.db_type === runA.source.db_type &&
+        r.source.database.toLowerCase() === runA.source.database.toLowerCase() &&
+        r.target.db_type === runA.target.db_type &&
+        r.target.database.toLowerCase() === runA.target.database.toLowerCase()
+    );
+    matching.forEach((run) => {
+      const opt = document.createElement("option");
+      opt.value = run.run_id;
+      opt.textContent = _runLabelOption(run);
+      els.compareRunB.appendChild(opt);
+    });
+    if (!matching.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Need another run with same source and target";
+      els.compareRunB.appendChild(opt);
+    }
+    if (els.btnRunCompare) {
+      els.btnRunCompare.disabled = matching.length === 0;
+    }
+  }
+
+  function renderHistoryTrendChart(trendPoints) {
+    const canvas = document.getElementById("history-trend-chart");
+    if (!canvas || typeof Chart === "undefined") return;
+    if (state.historyTrendChart) {
+      state.historyTrendChart.destroy();
+      state.historyTrendChart = null;
+    }
+    const labels = trendPoints.map((pt, idx) => {
+      const dt = pt.ended_at ? new Date(pt.ended_at).toLocaleDateString() : "";
+      return `#${idx + 1} ${dt}`;
+    });
+    const values = trendPoints.map((pt) => pt.success_pct);
+    state.historyTrendChart = new Chart(canvas.getContext("2d"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          {
+            label: "Success %",
+            data: values,
+            borderColor: "#2563eb",
+            backgroundColor: "rgba(37, 99, 235, 0.14)",
+            tension: 0.2,
+            fill: true,
+            pointRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          y: { min: 0, max: 100 },
+        },
+      },
+    });
+  }
+
+  async function runHistoryCompare() {
+    if (!els.compareRunA || !els.compareRunB) return;
+    const idA = els.compareRunA.value;
+    const idB = els.compareRunB.value;
+    if (!idA || !idB) return;
+    try {
+      const res = await fetch(
+        `/api/history/compare?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      if (els.compareResultsBox) els.compareResultsBox.classList.remove("hidden");
+      const s = data.summary || {};
+      if (els.compareSummaryPills) {
+        els.compareSummaryPills.innerHTML = `
+          <span class="provenance-badge provenance-sub">Tables: ${s.total_tables ?? 0}</span>
+          <span class="provenance-badge provenance-created">Improved: ${s.improved ?? 0}</span>
+          <span class="provenance-badge">Changed: ${s.changed ?? 0}</span>
+          <span class="badge-failed">Regressed: ${s.regressed ?? 0}</span>
+          <span class="provenance-badge provenance-sub">Unchanged: ${s.unchanged ?? 0}</span>
+        `;
+      }
+      renderHistoryTrendChart(data.trend || []);
+      if (els.compareDiffTbody) {
+        els.compareDiffTbody.innerHTML = "";
+        (data.table_diffs || []).forEach((diff) => {
+          const tr = document.createElement("tr");
+          const changeClass =
+            diff.change === "improved"
+              ? "change-improved"
+              : diff.change === "regressed"
+              ? "change-regressed"
+              : diff.change === "changed"
+              ? "change-changed"
+              : "change-unchanged";
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(diff.table_name)}</strong></td>
+            <td>${escapeHtml(diff.earlier_status)}</td>
+            <td>${escapeHtml(diff.later_status)}</td>
+            <td><span class="change-pill ${changeClass}">${escapeHtml(diff.change)}</span></td>
+          `;
+          els.compareDiffTbody.appendChild(tr);
+        });
+      }
+    } catch (err) {
+      showGlobalAlert(`Could not compare runs: ${err.message}`);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);
