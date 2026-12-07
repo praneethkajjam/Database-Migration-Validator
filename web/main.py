@@ -916,7 +916,10 @@ def _start_demo_job(background_tasks: BackgroundTasks, reset: bool = False) -> d
 @app.get("/")
 def serve_index() -> FileResponse:
     """Serve the single-page HTML dashboard."""
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/defaults")
