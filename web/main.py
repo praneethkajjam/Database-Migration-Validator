@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
@@ -45,6 +45,7 @@ from web.sample_data import (  # noqa: E402
     DEFAULT_TARGET_DB_NAME,
     DEMO_DIR_NAME,
     DEMO_FAILED_EXPLANATION,
+    DEMO_SIZE_PRESETS,
     build_manual_check_info,
     create_demo_databases,
     create_empty_target_database,
@@ -52,7 +53,9 @@ from web.sample_data import (  # noqa: E402
     drop_demo_database,
     fetch_server_fingerprint,
     generate_sample_data_sql,
+    get_demo_size_info,
     inspect_database_tables,
+    normalize_demo_size,
     provision_sample_database,
     reset_demo_directory,
     resolve_target_database_plan,
@@ -143,6 +146,12 @@ class ModeSwitchRequest(BaseModel):
     mode: str | None = "mode1"
 
 
+class DemoStartRequest(BaseModel):
+    """Optional request body for Mode 3 demo size selection."""
+
+    size: str = "small"
+
+
 class TargetPlanRequest(BaseModel):
     """Request body for resolving optional target DB naming & same-server collision checks."""
 
@@ -209,6 +218,7 @@ class _AppState:
         self.same_server: bool = False
         self.created_by_app: bool = False
         self.current_mode: str = "mode1"
+        self.demo_metrics: dict[str, Any] | None = None
 
 
 STATE = _AppState()
@@ -332,6 +342,7 @@ def _build_results_payload(
     database_created: bool = False,
     same_server: bool = False,
     created_by_app: bool = False,
+    demo_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -381,6 +392,7 @@ def _build_results_payload(
         "database_created": bool(database_created),
         "same_server": bool(same_server),
         "created_by_app": bool(created_by_app),
+        "demo_metrics": demo_metrics,
         "summary": {
             "total_tables": total_tables,
             "transferred_correctly": correct_count,
@@ -771,19 +783,25 @@ def _start_migration_job(
     }
 
 
-def _run_demo_job(job_id: str) -> None:
+def _run_demo_job(job_id: str, size: str = "small") -> None:
     """Run Mode 3 end-to-end demo: create demo_data -> migrate -> validate -> done."""
     demo_dir = Path(DEMO_DIR_NAME)
+    size_info = get_demo_size_info(size)
     try:
         _update_job(
             job_id,
             status="running",
             demo_step="creating",
             current_state="CREATING",
+            demo_size=size_info["size"],
+            planned_rows=size_info["planned_rows"],
             percent=10,
-            message="Creating sample data in demo_data/...",
+            message=(
+                f"Creating {size_info['label']} sample data in demo_data/ "
+                f"({size_info['planned_rows']:,} planned rows)..."
+            ),
         )
-        src_cfg, tgt_cfg, tables = create_demo_databases(demo_dir)
+        src_cfg, tgt_cfg, tables = create_demo_databases(demo_dir, size=size_info["size"])
 
         with STATE.lock:
             STATE.last_source = src_cfg
@@ -797,7 +815,7 @@ def _run_demo_job(job_id: str) -> None:
             total_tables=total,
             tables_done=0,
             percent=20,
-            message=f"Migrating {total} sample tables...",
+            message=f"Migrating {total} sample tables ({size_info['planned_rows']:,} rows)...",
         )
 
         def _on_demo_progress(done: int, tot: int, tbl: str, state: str) -> None:
@@ -810,17 +828,21 @@ def _run_demo_job(job_id: str) -> None:
                 current_table=tbl,
                 current_state=state,
                 percent=pct,
-                message=f"Migrating: {tbl} ({done}/{tot})",
+                message=f"Migrating: {tbl} ({done}/{tot} tables)",
             )
 
         with get_adapter(src_cfg) as src, get_adapter(tgt_cfg) as tgt:
             engine = MigrationEngine(
                 src,
                 tgt,
-                batch_size=500,
+                batch_size=size_info["batch_size"],
                 results_path=demo_dir / "demo_migration_results.json",
             )
+            mig_start = time.perf_counter()
             mig_results = engine.migrate(progress_callback=_on_demo_progress)
+            mig_elapsed = max(time.perf_counter() - mig_start, 0.001)
+            migrated_rows = sum(max(int(m.rows_written), 0) for m in mig_results)
+            rows_per_sec = round(migrated_rows / mig_elapsed, 1)
 
             _update_job(
                 job_id,
@@ -828,13 +850,21 @@ def _run_demo_job(job_id: str) -> None:
                 demo_step="validating",
                 current_state="VALIDATING",
                 percent=85,
-                message="Validating migrated tables...",
+                message="Checking copied data against source...",
             )
 
             validator = MigrationValidator(src, tgt)
             val_results = _normalize_validation_results(validator.validate_all())
             extra_tables = _compute_extra_target_tables(src, tgt)
 
+        demo_metrics = {
+            "size": size_info["size"],
+            "label": size_info["label"],
+            "planned_rows": size_info["planned_rows"],
+            "migrated_rows": migrated_rows,
+            "migration_seconds": round(mig_elapsed, 3),
+            "rows_per_second": rows_per_sec,
+        }
         now_iso = datetime.now(timezone.utc).isoformat()
         with STATE.lock:
             STATE.migration_results = mig_results
@@ -848,6 +878,7 @@ def _run_demo_job(job_id: str) -> None:
             STATE.database_created = True
             STATE.created_by_app = True
             STATE.same_server = False
+            STATE.demo_metrics = demo_metrics
 
         _update_job(
             job_id,
@@ -855,6 +886,9 @@ def _run_demo_job(job_id: str) -> None:
             demo_step="done",
             current_state="DONE",
             percent=100,
+            migration_seconds=round(mig_elapsed, 3),
+            rows_per_second=rows_per_sec,
+            migrated_rows=migrated_rows,
             message="Done! Demo migration & validation complete.",
             finished_at=now_iso,
         )
@@ -871,9 +905,14 @@ def _run_demo_job(job_id: str) -> None:
         )
 
 
-def _start_demo_job(background_tasks: BackgroundTasks, reset: bool = False) -> dict[str, Any]:
+def _start_demo_job(
+    background_tasks: BackgroundTasks, reset: bool = False, size: str = "small"
+) -> dict[str, Any]:
+    norm_size = normalize_demo_size(size)
+    size_info = get_demo_size_info(norm_size)
     with STATE.lock:
         STATE.current_mode = "mode3"
+        STATE.demo_metrics = None
     if reset:
         reset_demo_directory(Path(DEMO_DIR_NAME))
         with STATE.lock:
@@ -888,22 +927,26 @@ def _start_demo_job(background_tasks: BackgroundTasks, reset: bool = False) -> d
             "status": "running",
             "is_demo": True,
             "demo_step": "creating",
+            "demo_size": size_info["size"],
+            "planned_rows": size_info["planned_rows"],
             "tables_done": 0,
             "total_tables": 0,
             "current_table": "",
             "current_state": "CREATING",
             "percent": 5,
-            "message": "Creating sample data...",
+            "message": f"Creating {size_info['label']} sample data ({size_info['planned_rows']:,} planned rows)...",
             "error": None,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
         }
 
-    background_tasks.add_task(_run_demo_job, job_id)
+    background_tasks.add_task(_run_demo_job, job_id, norm_size)
     return {
         "job_id": job_id,
         "status": "running",
         "demo_step": "creating",
+        "demo_size": size_info["size"],
+        "planned_rows": size_info["planned_rows"],
         "reset": reset,
     }
 
@@ -935,6 +978,7 @@ def get_defaults() -> dict[str, Any]:
         "source": _empty_connection_dict(),
         "target": _empty_connection_dict(),
         "available_tables": [],
+        "demo_sizes": [get_demo_size_info(k) for k in ("small", "medium", "large")],
     }
 
 
@@ -1365,15 +1409,23 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
 
 
 @app.post("/api/demo/start")
-def start_demo(background_tasks: BackgroundTasks) -> dict[str, Any]:
+def start_demo(
+    background_tasks: BackgroundTasks,
+    req: DemoStartRequest | None = Body(default=None),
+) -> dict[str, Any]:
     """Run Mode 3 one-click demo: seed demo_data/, migrate, and validate."""
-    return _start_demo_job(background_tasks, reset=False)
+    size = req.size if req is not None else "small"
+    return _start_demo_job(background_tasks, reset=False, size=size)
 
 
 @app.post("/api/demo/reset")
-def reset_demo(background_tasks: BackgroundTasks) -> dict[str, Any]:
+def reset_demo(
+    background_tasks: BackgroundTasks,
+    req: DemoStartRequest | None = Body(default=None),
+) -> dict[str, Any]:
     """Delete and recreate demo_data/ files, then re-run the demo."""
-    return _start_demo_job(background_tasks, reset=True)
+    size = req.size if req is not None else "small"
+    return _start_demo_job(background_tasks, reset=True, size=size)
 
 
 @app.post("/api/retry-failed")
@@ -1401,6 +1453,7 @@ def get_results() -> dict[str, Any]:
         database_created = STATE.database_created
         same_server = STATE.same_server
         created_by_app = STATE.created_by_app
+        demo_metrics = dict(STATE.demo_metrics) if (is_demo and STATE.demo_metrics) else None
 
     return _build_results_payload(
         val_results,
@@ -1416,6 +1469,7 @@ def get_results() -> dict[str, Any]:
         database_created=database_created,
         same_server=same_server,
         created_by_app=created_by_app,
+        demo_metrics=demo_metrics,
     )
 
 

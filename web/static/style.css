@@ -821,6 +821,78 @@ body {
   color: rgba(255, 255, 255, 0.92);
 }
 
+.demo-size-picker {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.size-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.size-pill:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.size-pill.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  border-color: #ffffff;
+}
+
+.hero-planned-note {
+  margin: 0;
+  font-size: 0.86rem;
+  color: rgba(255, 255, 255, 0.95);
+  font-weight: 500;
+}
+
+.progress-rows-pill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.demo-perf-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.perf-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #1e293b;
+  border: 1px solid var(--border);
+}
+
+.perf-chip-strong {
+  background: #dbeafe;
+  color: #1e40af;
+  border-color: #93c5fd;
+}
+
 .secondary-modes-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

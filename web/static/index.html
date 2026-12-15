@@ -26,6 +26,14 @@
       <section class="hero-card" aria-labelledby="hero-title">
         <div class="hero-badge">Recommended quick start</div>
         <h2 id="hero-title">Try the demo: no database needed</h2>
+        <div class="demo-size-picker" id="demo-size-picker" role="group" aria-label="Demo dataset size">
+          <button type="button" class="size-pill active" data-size="small">Small (Default · 3,030 rows)</button>
+          <button type="button" class="size-pill" data-size="medium">Medium (~15,000 rows)</button>
+          <button type="button" class="size-pill" data-size="large">Large (50,000+ rows)</button>
+        </div>
+        <p class="hero-planned-note" id="demo-size-planned-note">
+          3,030 sample rows will be created across 10 tables (finishes in a few seconds).
+        </p>
         <button type="button" id="btn-start-demo" class="btn btn-hero">
           Start demo
         </button>
@@ -307,6 +315,7 @@
             <div>
               <span class="progress-title" id="progress-title">Initializing migration...</span>
               <span class="progress-table-pill" id="progress-table-pill"></span>
+              <span class="progress-rows-pill hidden" id="progress-rows-pill"></span>
             </div>
             <span class="progress-counter" id="progress-counter">0 / 0 (0%)</span>
           </div>
@@ -512,6 +521,13 @@
             <span class="provenance-badge provenance-sub hidden" id="provenance-same-server"></span>
             <span class="provenance-badge provenance-created hidden" id="provenance-created-badge">Created by this app</span>
             <span class="provenance-meta" id="provenance-meta"></span>
+          </div>
+
+          <!-- Demo Performance Bar (Mode 3 migration time & rows/sec) -->
+          <div class="demo-perf-bar hidden" id="demo-perf-bar">
+            <span class="perf-chip" id="perf-size-label"></span>
+            <span class="perf-chip" id="perf-time-label"></span>
+            <span class="perf-chip perf-chip-strong" id="perf-rps-label"></span>
           </div>
 
           <!-- 5 Metric Cards -->

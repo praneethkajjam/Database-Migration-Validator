@@ -6,6 +6,12 @@
 
   const state = {
     mode: null, // null (landing) | "demo" | "mode1" | "mode2"
+    demoSize: "small",
+    demoSizes: {
+      small: { label: "Small", planned_rows: 3030, subtitle: "finishes in a few seconds" },
+      medium: { label: "Medium", planned_rows: 14990, subtitle: "balanced workload" },
+      large: { label: "Large", planned_rows: 51175, subtitle: "50,000+ rows stress test" },
+    },
     supportedDatabases: ["sqlite", "mysql", "postgres", "mssql", "oracle"],
     defaultPorts: {
       mysql: 3306,
@@ -39,6 +45,8 @@
     linkChangeMode: document.getElementById("link-change-mode"),
 
     btnStartDemo: document.getElementById("btn-start-demo"),
+    demoSizePicker: document.getElementById("demo-size-picker"),
+    demoSizePlannedNote: document.getElementById("demo-size-planned-note"),
     btnEnterMode1: document.getElementById("btn-enter-mode-1"),
     btnEnterMode2: document.getElementById("btn-enter-mode-2"),
     btnResetDemo: document.getElementById("btn-reset-demo"),
@@ -145,6 +153,7 @@
     migrateStepper: document.getElementById("migrate-stepper"),
     progressTitle: document.getElementById("progress-title"),
     progressTablePill: document.getElementById("progress-table-pill"),
+    progressRowsPill: document.getElementById("progress-rows-pill"),
     progressCounter: document.getElementById("progress-counter"),
     progressFill: document.getElementById("progress-fill"),
     progressMessage: document.getElementById("progress-message"),
@@ -155,6 +164,10 @@
     btnDownloadCsvTop: document.getElementById("btn-download-csv-top"),
 
     runProvenanceBanner: document.getElementById("run-provenance-banner"),
+    demoPerfBar: document.getElementById("demo-perf-bar"),
+    perfSizeLabel: document.getElementById("perf-size-label"),
+    perfTimeLabel: document.getElementById("perf-time-label"),
+    perfRpsLabel: document.getElementById("perf-rps-label"),
     provenanceLabel: document.getElementById("provenance-label"),
     provenanceTargetDb: document.getElementById("provenance-target-db"),
     provenanceSameServer: document.getElementById("provenance-same-server"),
@@ -839,7 +852,15 @@
         ? "Creating Sample Data..."
         : "Migrating Tables...";
 
-    els.progressTablePill.textContent = job.current_table ? job.current_table : "";
+    els.progressTablePill.textContent = job.current_table ? `Current table: ${job.current_table}` : "";
+    if (els.progressRowsPill) {
+      if (job.is_demo && job.planned_rows) {
+        els.progressRowsPill.textContent = `${Number(job.planned_rows).toLocaleString()} planned rows`;
+        els.progressRowsPill.classList.remove("hidden");
+      } else {
+        els.progressRowsPill.classList.add("hidden");
+      }
+    }
     els.progressCounter.textContent =
       total > 0 ? `${done} / ${total} (${pct}%)` : `${pct}%`;
     els.progressFill.style.width = `${pct}%`;
@@ -885,27 +906,48 @@
     }
   }
 
+  function selectDemoSize(sizeKey) {
+    const key = state.demoSizes[sizeKey] ? sizeKey : "small";
+    state.demoSize = key;
+    if (els.demoSizePicker) {
+      els.demoSizePicker.querySelectorAll(".size-pill").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-size") === key);
+      });
+    }
+    if (els.demoSizePlannedNote) {
+      const info = state.demoSizes[key];
+      els.demoSizePlannedNote.textContent = `${Number(info.planned_rows).toLocaleString()} sample rows will be created across 10 tables (${info.subtitle}).`;
+    }
+  }
+
   async function runDemo(reset = false) {
     enterMode("demo");
     showGlobalAlert("");
     setBusy(true);
     els.dashboardContent.classList.add("hidden");
+    const sizeInfo = state.demoSizes[state.demoSize] || state.demoSizes.small;
     updateProgressUI({
       is_demo: true,
       demo_step: "creating",
+      demo_size: state.demoSize,
+      planned_rows: sizeInfo.planned_rows,
       status: "running",
       tables_done: 0,
       total_tables: 0,
       current_table: "",
       percent: 5,
       message: reset
-        ? "Resetting demo_data/ and creating fresh sample data..."
-        : "Creating sample data in demo_data/...",
+        ? `Resetting demo_data/ and creating ${sizeInfo.planned_rows.toLocaleString()} fresh rows...`
+        : `Creating ${sizeInfo.planned_rows.toLocaleString()} sample rows in demo_data/...`,
     });
 
     try {
       const endpoint = reset ? "/api/demo/reset" : "/api/demo/start";
-      const res = await fetch(endpoint, { method: "POST" });
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ size: state.demoSize }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
@@ -1220,6 +1262,17 @@
     }
 
     const s = payload.summary;
+    if (els.demoPerfBar) {
+      if (payload.is_demo && payload.demo_metrics) {
+        const dm = payload.demo_metrics;
+        els.demoPerfBar.classList.remove("hidden");
+        els.perfSizeLabel.textContent = `Demo size: ${dm.label || dm.size} (${Number(dm.migrated_rows ?? dm.planned_rows ?? 0).toLocaleString()} rows copied)`;
+        els.perfTimeLabel.textContent = `Migration time: ${Number(dm.migration_seconds ?? 0).toFixed(2)}s`;
+        els.perfRpsLabel.textContent = `Throughput: ${Number(dm.rows_per_second ?? 0).toLocaleString()} rows/sec`;
+      } else {
+        els.demoPerfBar.classList.add("hidden");
+      }
+    }
     els.metricTotal.textContent = s.total_tables;
     els.metricCorrect.textContent = s.transferred_correctly;
     els.metricPartial.textContent = s.partially_transferred;
@@ -1788,6 +1841,12 @@
         if (defaults.batch_size) {
           els.batchSize.value = defaults.batch_size;
         }
+        if (Array.isArray(defaults.demo_sizes)) {
+          defaults.demo_sizes.forEach((ds) => {
+            state.demoSizes[ds.size] = ds;
+          });
+          selectDemoSize(state.demoSize);
+        }
       }
     } catch (err) {
       showGlobalAlert(`Could not load defaults: ${err.message}`);
@@ -1799,6 +1858,11 @@
     resetSidebarForms();
     resetMode2Forms();
 
+    if (els.demoSizePicker) {
+      els.demoSizePicker.querySelectorAll(".size-pill").forEach((btn) => {
+        btn.addEventListener("click", () => selectDemoSize(btn.getAttribute("data-size")));
+      });
+    }
     els.btnStartDemo.addEventListener("click", () => runDemo(false));
     els.btnResetDemo.addEventListener("click", () => runDemo(true));
     els.btnResetDemoTop.addEventListener("click", () => runDemo(true));

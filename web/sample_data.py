@@ -45,8 +45,76 @@ DEMO_FAILED_EXPLANATION = (
 )
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
+DEMO_SIZE_PRESETS: dict[str, dict[str, Any]] = {
+    "small": {
+        "size": "small",
+        "label": "Small",
+        "subtitle": "Finishes in a few seconds",
+        "departments": 10,
+        "employees": 500,
+        "projects": 60,
+        "assignments_per_emp": 2,
+        "activity_logs": 800,
+        "notes": 30,
+        "orders": 25,
+        "partial_rows": 600,
+        "partial_bad_idx": 560,
+        "batch_size": 500,
+        "planned_rows": 3030,
+    },
+    "medium": {
+        "size": "medium",
+        "label": "Medium",
+        "subtitle": "Balanced workload (~15,000 rows)",
+        "departments": 15,
+        "employees": 2000,
+        "projects": 120,
+        "assignments_per_emp": 2,
+        "activity_logs": 7500,
+        "notes": 150,
+        "orders": 100,
+        "partial_rows": 1200,
+        "partial_bad_idx": 1100,
+        "batch_size": 500,
+        "planned_rows": 14990,
+    },
+    "large": {
+        "size": "large",
+        "label": "Large",
+        "subtitle": "High-volume test (50,000+ rows)",
+        "departments": 20,
+        "employees": 5000,
+        "projects": 200,
+        "assignments_per_emp": 2,
+        "activity_logs": 34000,
+        "notes": 250,
+        "orders": 200,
+        "partial_rows": 1500,
+        "partial_bad_idx": 1100,
+        "batch_size": 1000,
+        "planned_rows": 51175,
+    },
+}
 
-def _chunked_insert(conn: Any, table: Table, rows: list[dict[str, Any]], chunk_size: int = 200) -> None:
+
+def normalize_demo_size(size: str | None) -> str:
+    s = (size or "small").strip().lower()
+    return s if s in DEMO_SIZE_PRESETS else "small"
+
+
+def get_demo_size_info(size: str | None = None) -> dict[str, Any]:
+    key = normalize_demo_size(size)
+    p = DEMO_SIZE_PRESETS[key]
+    return {
+        "size": key,
+        "label": p["label"],
+        "subtitle": p["subtitle"],
+        "planned_rows": p["planned_rows"],
+        "batch_size": p["batch_size"],
+    }
+
+
+def _chunked_insert(conn: Any, table: Table, rows: list[dict[str, Any]], chunk_size: int = 1000) -> None:
     """Insert rows in small batches to respect parameter limits across all dialects."""
     for start in range(0, len(rows), chunk_size):
         conn.execute(table.insert(), rows[start : start + chunk_size])
@@ -173,13 +241,16 @@ def seed_rich_sample_database(
     config: ConnectionConfig,
     include_demo_anomalies: bool = False,
     include_problematic: bool = True,
+    size: str = "small",
 ) -> list[str]:
-    """Populate a database with 9-10 tables (2,400+ rows) compatible with every supported dialect.
+    """Populate a database with 9-10 tables compatible with every supported dialect.
 
     When ``include_demo_anomalies`` is True (SQLite demo mode), creates 10 tables
     including ``partial_sync_records`` and ``problematic_records`` so the validation
     dashboard demonstrates correct, partial, and failed outcomes together.
+    ``size`` selects Small (~3k rows), Medium (~15k rows), or Large (50k+ rows).
     """
+    preset = DEMO_SIZE_PRESETS[normalize_demo_size(size)]
     adapter = get_adapter(config)
     adapter.connect()
     try:
@@ -279,7 +350,7 @@ def seed_rich_sample_database(
 
         metadata.create_all(engine)
 
-        dept_names = [
+        base_depts = [
             "Engineering",
             "Data Science",
             "Operations",
@@ -290,12 +361,25 @@ def seed_rich_sample_database(
             "Finance",
             "Support",
             "Research",
+            "Infrastructure",
+            "Compliance",
+            "Analytics",
+            "QA",
+            "Mobile",
+            "Cloud",
+            "Reliability",
+            "Payments",
+            "Growth",
+            "Core",
         ]
+        dept_names = base_depts[: preset["departments"]]
         dept_rows = [
             {"dept_id": i + 1, "dept_name": name, "is_active": i % 4 != 3}
             for i, name in enumerate(dept_names)
         ]
 
+        emp_count = preset["employees"]
+        proj_count = preset["projects"]
         base_hire = date(2020, 1, 15)
         emp_rows = [
             {
@@ -307,7 +391,7 @@ def seed_rich_sample_database(
                 "hire_date": base_hire + timedelta(days=(i * 3) % 1400),
                 "is_remote": i % 2 == 0,
             }
-            for i in range(1, 501)
+            for i in range(1, emp_count + 1)
         ]
 
         base_dt = datetime(2024, 1, 1, 9, 0, 0)
@@ -318,15 +402,15 @@ def seed_rich_sample_database(
                 "budget": round(50000.25 + i * 3750.5, 2),
                 "created_at": base_dt + timedelta(days=i * 5, minutes=i * 7),
             }
-            for i in range(1, 61)
+            for i in range(1, proj_count + 1)
         ]
 
         # Ensure unique composite PK pairs
         seen_pairs: set[tuple[int, int]] = set()
         assign_rows: list[dict[str, Any]] = []
-        for emp_id in range(1, 501):
-            for offset in (0, 1):
-                proj_id = ((emp_id + offset * 17) % 60) + 1
+        for emp_id in range(1, emp_count + 1):
+            for offset in range(preset["assignments_per_emp"]):
+                proj_id = ((emp_id + offset * 17) % proj_count) + 1
                 if (emp_id, proj_id) not in seen_pairs:
                     seen_pairs.add((emp_id, proj_id))
                     assign_rows.append(
@@ -338,17 +422,19 @@ def seed_rich_sample_database(
                     )
 
         log_actions = ["LOGIN", "EXPORT", "SYNC", "REVIEW", "APPROVE"]
+        log_count = preset["activity_logs"]
         log_rows = [
             {
                 "log_id": i,
-                "emp_id": None if i % 40 == 0 else ((i - 1) % 500) + 1,
+                "emp_id": None if i % 40 == 0 else ((i - 1) % emp_count) + 1,
                 "action": log_actions[i % len(log_actions)],
                 "details": None if i % 15 == 0 else f"Automated event payload #{i}",
                 "logged_at": base_dt + timedelta(hours=i),
             }
-            for i in range(1, 801)
+            for i in range(1, log_count + 1)
         ]
 
+        note_count = preset["notes"]
         special_rows = [
             {
                 "note_id": 1,
@@ -371,7 +457,7 @@ def seed_rich_sample_database(
                 "author": f"Author_{i}",
                 "content": None if i % 5 == 0 else f"Note #{i} — αβγ / café / 'quoted'",
             }
-            for i in range(4, 31)
+            for i in range(4, note_count + 1)
         ]
 
         blob_rows = [
@@ -384,6 +470,7 @@ def seed_rich_sample_database(
             for i in range(1, 16)
         ]
 
+        order_count = preset["orders"]
         order_rows = [
             {
                 "id": i,
@@ -391,7 +478,7 @@ def seed_rich_sample_database(
                 "group": None if i % 4 == 0 else f"group_{i % 3}",
                 "user": f"user_{i}",
             }
-            for i in range(1, 26)
+            for i in range(1, order_count + 1)
         ]
 
         with engine.begin() as conn:
@@ -421,8 +508,10 @@ def seed_rich_sample_database(
                     )
                 )
                 partial_rows = []
-                for idx in range(1, 601):
-                    rec_date = "INVALID_DATE" if idx == 560 else (base_hire + timedelta(days=idx % 365)).isoformat()
+                p_count = preset["partial_rows"]
+                p_bad_idx = preset["partial_bad_idx"]
+                for idx in range(1, p_count + 1):
+                    rec_date = "INVALID_DATE" if idx == p_bad_idx else (base_hire + timedelta(days=idx % 365)).isoformat()
                     partial_rows.append(
                         {
                             "id": idx,
@@ -431,13 +520,13 @@ def seed_rich_sample_database(
                             "note": None if idx % 10 == 0 else f"Batch metric {idx}",
                         }
                     )
-                for start in range(0, len(partial_rows), 200):
+                for start in range(0, len(partial_rows), 500):
                     conn.execute(
                         text(
                             "INSERT INTO partial_sync_records (id, recorded_date, metric_value, note) "
                             "VALUES (:id, :recorded_date, :metric_value, :note)"
                         ),
-                        partial_rows[start : start + 200],
+                        partial_rows[start : start + 500],
                     )
             created_tables.append("partial_sync_records")
 
@@ -464,6 +553,7 @@ def reset_demo_directory(demo_dir: Path | None = None) -> Path:
 
 def create_demo_databases(
     demo_dir: Path | None = None,
+    size: str = "small",
 ) -> tuple[ConnectionConfig, ConnectionConfig, list[str]]:
     """Recreate demo_data/demo_source.db and return (source_cfg, target_cfg, seeded_tables)."""
     target_dir = reset_demo_directory(demo_dir)
@@ -472,7 +562,9 @@ def create_demo_databases(
 
     src_cfg = ConnectionConfig(db_type="sqlite", database=str(src_path))
     tgt_cfg = ConnectionConfig(db_type="sqlite", database=str(tgt_path))
-    tables = seed_rich_sample_database(src_cfg, include_demo_anomalies=True)
+    tables = seed_rich_sample_database(
+        src_cfg, include_demo_anomalies=True, size=normalize_demo_size(size)
+    )
     return src_cfg, tgt_cfg, tables
 
 
