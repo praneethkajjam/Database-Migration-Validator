@@ -69,6 +69,12 @@ def test_static_assets_and_defaults() -> None:
     assert "Leave empty to create a database with the same name as the source." in resp.text
     assert "No runs yet. Your Mode 1 runs will appear here." in resp.text
     assert "History is stored only on this computer." in resp.text
+    assert "1. Sample data created" in resp.text
+    assert "2. Data copied to the target" in resp.text
+    assert "3. Data checked" in resp.text
+    assert "Correct = every row and column matched" in resp.text
+    assert "Large (50,000+ rows)" in resp.text
+    assert "Break the data" in resp.text
 
     for asset in ("/static/app.js", "/static/style.css"):
         asset_resp = client.get(asset)
@@ -248,6 +254,9 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
     results = client.get("/api/results").json()
     assert results["has_results"] is True
     assert results["is_demo"] is True
+    assert results["demo_metrics"]["size"] == "small"
+    assert results["demo_metrics"]["migration_seconds"] > 0
+    assert results["demo_metrics"]["rows_per_second"] > 0
 
     summary = results["summary"]
     assert 8 <= summary["total_tables"] <= 10
@@ -282,27 +291,22 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
     assert "CREATE TABLE" in sample_sql.text
     assert "INSERT INTO" in sample_sql.text
 
-    # Reset demo deletes and recreates demo_data/ files
-    marker = tmp_path / "demo_data" / "demo_target.db"
-    old_mtime = marker.stat().st_mtime_ns
-    time.sleep(0.02)
+    # Reset demo deletes demo_data/ SQLite files and clears results
+    src_file = tmp_path / "demo_data" / "demo_source.db"
+    tgt_file = tmp_path / "demo_data" / "demo_target.db"
+    assert src_file.exists() and tgt_file.exists()
 
     reset_resp = client.post("/api/demo/reset")
     assert reset_resp.status_code == 200
-    reset_job_id = reset_resp.json()["job_id"]
+    reset_body = reset_resp.json()
+    assert reset_body["ok"] is True
+    assert reset_body["cleared"] is True
+    assert not src_file.exists()
+    assert not tgt_file.exists()
 
-    reset_progress: dict = {}
-    for _ in range(80):
-        rp_resp = client.get(f"/api/migrate/{reset_job_id}")
-        assert rp_resp.status_code == 200
-        reset_progress = rp_resp.json()
-        if reset_progress["status"] in ("completed", "failed"):
-            break
-        time.sleep(0.05)
-
-    assert reset_progress["status"] == "completed"
-    assert marker.exists()
-    assert marker.stat().st_mtime_ns != old_mtime
+    cleared_results = client.get("/api/results").json()
+    assert cleared_results["has_results"] is False
+    assert cleared_results["is_demo"] is False
 
 
 def test_mode1_connection_checks_oracle_and_selected_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1134,6 +1138,85 @@ def test_mode1_history_scope_security_filters_compare_and_delete(tmp_path: Path)
     del_all = client.delete("/api/history")
     assert del_all.status_code == 200
     assert del_all.json()["deleted_count"] == 1
+    assert client.get("/api/history").json()["runs"] == []
+
+
+def test_demo_size_presets_break_data_validate_only_and_no_history(tmp_path: Path) -> None:
+    import hashlib
+
+    from web.sample_data import get_demo_size_info
+
+    client = TestClient(app)
+
+    # 1. Verify demo size presets include Large with 50,000+ rows
+    defaults = client.get("/api/defaults").json()
+    sizes = {d["size"]: d for d in defaults["demo_sizes"]}
+    assert sizes["small"]["planned_rows"] < 10000
+    assert sizes["medium"]["planned_rows"] >= 10000
+    assert sizes["large"]["planned_rows"] >= 50000
+    assert get_demo_size_info("large")["planned_rows"] >= 50000
+
+    # Create an unrelated SQLite file outside demo_data/ to confirm break touches ONLY demo_target.db
+    outside_db = tmp_path / "outside.db"
+    seed_database(ConnectionConfig(db_type="sqlite", database=str(outside_db)), include_problematic=False)
+    outside_sha_before = hashlib.sha256(outside_db.read_bytes()).hexdigest()
+
+    # 2. Run Small demo
+    start_resp = client.post("/api/demo/start", json={"size": "small"})
+    assert start_resp.status_code == 200
+    assert start_resp.json()["demo_size"] == "small"
+    job_id = start_resp.json()["job_id"]
+    for _ in range(80):
+        p = client.get(f"/api/migrate/{job_id}").json()
+        if p["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert p["status"] == "completed"
+
+    demo_src = tmp_path / "demo_data" / "demo_source.db"
+    demo_tgt = tmp_path / "demo_data" / "demo_target.db"
+    src_sha_before = hashlib.sha256(demo_src.read_bytes()).hexdigest()
+    tgt_sha_before = hashlib.sha256(demo_tgt.read_bytes()).hexdigest()
+
+    before_res = client.get("/api/results").json()
+    before_correct = before_res["summary"]["transferred_correctly"]
+
+    # 3. "Break the data" modifies ONLY demo_data/demo_target.db
+    brk = client.post("/api/demo/break")
+    assert brk.status_code == 200
+    brk_body = brk.json()
+    assert brk_body["ok"] is True
+    assert len(brk_body["changes"]) >= 3
+    assert hashlib.sha256(demo_src.read_bytes()).hexdigest() == src_sha_before
+    assert hashlib.sha256(outside_db.read_bytes()).hexdigest() == outside_sha_before
+    assert hashlib.sha256(demo_tgt.read_bytes()).hexdigest() != tgt_sha_before
+
+    # 4. "Validate only" catches the broken tables and builds Before/After comparison
+    val_resp = client.post("/api/demo/validate")
+    assert val_resp.status_code == 200
+    val_body = val_resp.json()
+    assert val_body["is_demo"] is True
+    assert val_body["run_mode"] == "validated_only"
+    assert val_body["manual_check"] is not None
+
+    cmp_data = val_body["demo_comparison"]
+    assert cmp_data is not None
+    assert cmp_data["before"]["transferred_correctly"] == before_correct
+    assert cmp_data["after"]["transferred_correctly"] < before_correct
+    assert cmp_data["after"]["partially_transferred"] > cmp_data["before"]["partially_transferred"]
+
+    by_tbl = {r["table_name"]: r for r in val_body["results"]}
+    for broken_tbl in ("activity_logs", "assignments", "special_chars_notes", "employees"):
+        assert by_tbl[broken_tbl]["status_category"] == "partial"
+        assert by_tbl[broken_tbl]["diff_summary"]
+
+    # 5. Reset removes demo files cleanly, and NO demo step saved anything to Mode 1 history
+    rst = client.post("/api/demo/reset")
+    assert rst.status_code == 200
+    assert not demo_src.exists()
+    assert not demo_tgt.exists()
+
+    client.post("/api/mode", json={"mode": "mode1"})
     assert client.get("/api/history").json()["runs"] == []
 
 

@@ -8,7 +8,17 @@ python -m pip install -r requirements.txt
 python -m uvicorn web.main:app --reload --port 8000
 ```
 
-Open `http://localhost:8000` and click **Start demo** — no external database, credentials, or Docker required. The demo seeds a sample SQLite database in `demo_data/`, migrates it, and displays correct, partial, and failed validation results in about 30 seconds.
+Open `http://localhost:8000` and try **Mode 3: Interactive SQLite Demo** directly from the landing page — no external database, credentials, or Docker required.
+
+### Mode 3: Try the demo (no database needed)
+
+Choose a dataset size (**Small** default ~3,030 rows finishing in a few seconds, **Medium** ~15,000 rows, or **Large** 50,000+ rows) and click **Start demo**:
+
+- **Guided steps & progress**: Tracks planned row counts and the current table across three checked steps (`1. Sample data created`, `2. Data copied to the target`, `3. Data checked`) while running and on the results dashboard.
+- **Plain metric explanations & throughput**: Shows plain-English definitions below every dashboard card, migration time + rows/sec, and an explicit note on the intentionally failed table (`problematic_records`).
+- **Break the data & Validate only**: Click **Break the data** to delete a few rows in 3 tables and alter 1 value inside `demo_data/demo_target.db` (without touching `demo_source.db`), then click **Validate only** to see changed tables marked **Partial** with row/value diffs and a **Before → After** metric comparison.
+- **Check it manually**: Shows the full paths of `demo_data/demo_source.db` and `demo_data/demo_target.db` plus copyable SQLite verification queries for **DB Browser for SQLite**.
+- **Reset demo**: Confirms and deletes the `demo_data/` SQLite files and demo results, returning to the demo start screen. Demo runs never save to Mode 1 History.
 
 ### Mode 1: I have my own database
 
@@ -135,3 +145,8 @@ pytest -v
 ```
 
 > Note: Live cross-database pair tests (`MySQL -> Postgres`, `Postgres -> SQL Server`, `SQLite -> MySQL`) automatically run when the corresponding Docker containers are reachable and skip cleanly otherwise.
+
+## Branches
+
+- **`main`**: Primary branch running the FastAPI + HTML/JS dashboard (includes the `test1` merge; legacy Streamlit UI files were removed).
+- **`demotest`**: Feature branch for Demo (Mode 3) enhancements (guided 3-step checklist, dataset size selector, Break the data simulation, Reset demo, and tests).
