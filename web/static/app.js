@@ -1018,6 +1018,46 @@
     }
   }
 
+  async function resetDemoFlow() {
+    const confirmed = await openConfirmModal(
+      "Reset demo?",
+      "Delete the demo_data/ SQLite files and current results and return to the demo start screen?",
+      "Reset demo"
+    );
+    if (!confirmed) return;
+
+    showGlobalAlert("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/demo/reset", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      state.latestPayload = null;
+      if (els.demoBreakMessage) {
+        els.demoBreakMessage.classList.add("hidden");
+        els.demoBreakMessage.innerHTML = "";
+      }
+      if (els.demoBeforeAfterBar) {
+        els.demoBeforeAfterBar.classList.add("hidden");
+        els.demoBeforeAfterBar.innerHTML = "";
+      }
+      if (els.btnDemoValidate) els.btnDemoValidate.classList.add("hidden");
+      if (els.demoBreakCard) els.demoBreakCard.classList.add("hidden");
+      if (els.demoPerfBar) els.demoPerfBar.classList.add("hidden");
+      els.dashboardContent.classList.add("hidden");
+      els.progressPanel.classList.add("hidden");
+      els.manualCheckPanel.classList.add("hidden");
+      els.btnDownloadCsvTop.classList.add("hidden");
+      switchToLanding();
+    } catch (err) {
+      showGlobalAlert(`Could not reset demo: ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function startMigrationJob(retryOnly) {
     showGlobalAlert("");
     if (!isConnectionReady("source") || !isConnectionReady("target")) {
@@ -1959,8 +1999,8 @@
     if (els.btnDemoValidate) {
       els.btnDemoValidate.addEventListener("click", validateDemoOnlyFlow);
     }
-    els.btnResetDemo.addEventListener("click", () => runDemo(true));
-    els.btnResetDemoTop.addEventListener("click", () => runDemo(true));
+    els.btnResetDemo.addEventListener("click", resetDemoFlow);
+    els.btnResetDemoTop.addEventListener("click", resetDemoFlow);
     els.btnEnterMode1.addEventListener("click", () => enterMode("mode1"));
     els.btnEnterMode2.addEventListener("click", () => enterMode("mode2"));
     els.linkChangeMode.addEventListener("click", switchToLanding);

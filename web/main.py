@@ -1464,13 +1464,32 @@ def start_demo(
 
 
 @app.post("/api/demo/reset")
-def reset_demo(
-    background_tasks: BackgroundTasks,
-    req: DemoStartRequest | None = Body(default=None),
-) -> dict[str, Any]:
-    """Delete and recreate demo_data/ files, then re-run the demo."""
-    size = req.size if req is not None else "small"
-    return _start_demo_job(background_tasks, reset=True, size=size)
+def reset_demo() -> dict[str, Any]:
+    """Delete demo_data/ SQLite files and clear demo results."""
+    reset_demo_directory(Path(DEMO_DIR_NAME))
+    with STATE.lock:
+        STATE.migration_results = []
+        STATE.validation_results = []
+        STATE.generated_at = None
+        STATE.is_demo = False
+        STATE.run_mode = None
+        STATE.run_id = None
+        STATE.extra_target_tables = []
+        STATE.demo_metrics = None
+        STATE.demo_baseline_summary = None
+        STATE.demo_break_changes = []
+        STATE.last_source = None
+        STATE.last_target = None
+        STATE.target_database_name = None
+        STATE.database_created = False
+        STATE.created_by_app = False
+        STATE.same_server = False
+        STATE.current_mode = "landing"
+    return {
+        "ok": True,
+        "cleared": True,
+        "message": "Deleted demo_data/ SQLite files and cleared demo results.",
+    }
 
 
 @app.post("/api/demo/break")
