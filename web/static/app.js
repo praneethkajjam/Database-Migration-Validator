@@ -168,6 +168,11 @@
     perfSizeLabel: document.getElementById("perf-size-label"),
     perfTimeLabel: document.getElementById("perf-time-label"),
     perfRpsLabel: document.getElementById("perf-rps-label"),
+    demoBreakCard: document.getElementById("demo-break-card"),
+    btnDemoBreak: document.getElementById("btn-demo-break"),
+    btnDemoValidate: document.getElementById("btn-demo-validate"),
+    demoBreakMessage: document.getElementById("demo-break-message"),
+    demoBeforeAfterBar: document.getElementById("demo-before-after-bar"),
     provenanceLabel: document.getElementById("provenance-label"),
     provenanceTargetDb: document.getElementById("provenance-target-db"),
     provenanceSameServer: document.getElementById("provenance-same-server"),
@@ -925,6 +930,17 @@
     showGlobalAlert("");
     setBusy(true);
     els.dashboardContent.classList.add("hidden");
+    if (els.demoBreakMessage) {
+      els.demoBreakMessage.classList.add("hidden");
+      els.demoBreakMessage.innerHTML = "";
+    }
+    if (els.demoBeforeAfterBar) {
+      els.demoBeforeAfterBar.classList.add("hidden");
+      els.demoBeforeAfterBar.innerHTML = "";
+    }
+    if (els.btnDemoValidate) {
+      els.btnDemoValidate.classList.add("hidden");
+    }
     const sizeInfo = state.demoSizes[state.demoSize] || state.demoSizes.small;
     updateProgressUI({
       is_demo: true,
@@ -956,6 +972,49 @@
     } catch (err) {
       setBusy(false);
       showGlobalAlert(`Could not start demo: ${err.message}`);
+    }
+  }
+
+  async function breakDemoDataFlow() {
+    showGlobalAlert("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/demo/break", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      if (els.demoBreakMessage) {
+        const items = Array.isArray(data.changes)
+          ? data.changes.map((c) => `<li>${escapeHtml(c.detail)}</li>`).join("")
+          : "";
+        els.demoBreakMessage.innerHTML = `<strong>Demo target changed (source untouched):</strong><ul>${items}</ul>`;
+        els.demoBreakMessage.classList.remove("hidden");
+      }
+      if (els.btnDemoValidate) {
+        els.btnDemoValidate.classList.remove("hidden");
+      }
+    } catch (err) {
+      showGlobalAlert(`Could not break demo target: ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function validateDemoOnlyFlow() {
+    showGlobalAlert("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/demo/validate", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      renderDashboard(data);
+    } catch (err) {
+      showGlobalAlert(`Validation error: ${err.message}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1273,6 +1332,32 @@
         els.demoPerfBar.classList.add("hidden");
       }
     }
+    if (els.demoBreakCard) {
+      const showBreak = Boolean(payload.is_demo && state.mode === "demo");
+      els.demoBreakCard.classList.toggle("hidden", !showBreak);
+      if (showBreak && els.demoBeforeAfterBar) {
+        const cmp = payload.demo_comparison;
+        if (cmp && cmp.before && cmp.after) {
+          const b = cmp.before;
+          const a = cmp.after;
+          const fmtDelta = (label, bv, av, suffix = "") => {
+            const changed = bv !== av;
+            return `<span class="compare-delta-chip ${changed ? "changed" : ""}">${escapeHtml(label)}: ${escapeHtml(bv)}${suffix} → ${escapeHtml(av)}${suffix}</span>`;
+          };
+          els.demoBeforeAfterBar.innerHTML = [
+            "<strong>Before → After Comparison:</strong>",
+            fmtDelta("Total", b.total_tables, a.total_tables),
+            fmtDelta("Correct", b.transferred_correctly, a.transferred_correctly),
+            fmtDelta("Partial", b.partially_transferred, a.partially_transferred),
+            fmtDelta("Failed", b.failed, a.failed),
+            fmtDelta("Success %", b.success_pct, a.success_pct, "%"),
+          ].join(" ");
+          els.demoBeforeAfterBar.classList.remove("hidden");
+        } else {
+          els.demoBeforeAfterBar.classList.add("hidden");
+        }
+      }
+    }
     els.metricTotal.textContent = s.total_tables;
     els.metricCorrect.textContent = s.transferred_correctly;
     els.metricPartial.textContent = s.partially_transferred;
@@ -1441,6 +1526,9 @@
       const demoNoteHtml = r.demo_note
         ? `<div class="demo-note-badge">${escapeHtml(r.demo_note)}</div>`
         : "";
+      const diffBadgeHtml = r.diff_summary
+        ? `<div class="diff-summary-badge">${escapeHtml(r.diff_summary)}</div>`
+        : "";
       tr.innerHTML = `
         <td><strong>${escapeHtml(r.table_name)}</strong></td>
         <td><span class="status-pill ${escapeHtml(r.status_category)}">${escapeHtml(r.status)}</span></td>
@@ -1451,6 +1539,7 @@
         <td class="num">${escapeHtml(durationText)}</td>
         <td class="error-cell">
           ${escapeHtml(r.error_notes || "")}
+          ${diffBadgeHtml}
           ${demoNoteHtml}
         </td>
       `;
@@ -1864,6 +1953,12 @@
       });
     }
     els.btnStartDemo.addEventListener("click", () => runDemo(false));
+    if (els.btnDemoBreak) {
+      els.btnDemoBreak.addEventListener("click", breakDemoDataFlow);
+    }
+    if (els.btnDemoValidate) {
+      els.btnDemoValidate.addEventListener("click", validateDemoOnlyFlow);
+    }
     els.btnResetDemo.addEventListener("click", () => runDemo(true));
     els.btnResetDemoTop.addEventListener("click", () => runDemo(true));
     els.btnEnterMode1.addEventListener("click", () => enterMode("mode1"));

@@ -893,6 +893,83 @@ body {
   border-color: #93c5fd;
 }
 
+.demo-break-card {
+  margin-bottom: 16px;
+  border-left: 4px solid #f59e0b;
+}
+
+.demo-break-card h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.demo-break-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.demo-break-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.demo-break-msg {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.86rem;
+}
+
+.demo-break-msg ul {
+  margin: 6px 0 0 18px;
+  padding: 0;
+}
+
+.demo-compare-bar {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.compare-delta-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.compare-delta-chip.changed {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.diff-summary-badge {
+  margin-top: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #fef3c7;
+  color: #92400e;
+  display: inline-block;
+}
+
 .secondary-modes-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

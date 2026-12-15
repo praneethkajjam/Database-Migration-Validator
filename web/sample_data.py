@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -566,6 +567,87 @@ def create_demo_databases(
         src_cfg, include_demo_anomalies=True, size=normalize_demo_size(size)
     )
     return src_cfg, tgt_cfg, tables
+
+
+def break_demo_target_database(demo_dir: Path | None = None) -> dict[str, Any]:
+    """Deliberately introduce row-count and value differences ONLY in demo_data/demo_target.db."""
+    base_dir = (demo_dir or Path(DEMO_DIR_NAME)).resolve()
+    tgt_path = (base_dir / "demo_target.db").resolve()
+    if tgt_path.parent != base_dir or not tgt_path.exists():
+        raise FileNotFoundError(
+            "Demo target database does not exist yet. Run the demo first."
+        )
+
+    changes: list[dict[str, Any]] = []
+    with sqlite3.connect(str(tgt_path)) as conn:
+        delete_specs = [
+            ("activity_logs", "log_id", 3),
+            ("assignments", "rowid", 2),
+            ("special_chars_notes", "note_id", 2),
+        ]
+        for tbl_name, order_col, limit_count in delete_specs:
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (tbl_name,),
+            ).fetchone()
+            if not exists:
+                continue
+            cur = conn.execute(
+                f'DELETE FROM "{tbl_name}" WHERE rowid IN ('
+                f'SELECT rowid FROM "{tbl_name}" ORDER BY "{order_col}" DESC LIMIT ?)',
+                (limit_count,),
+            )
+            deleted = int(cur.rowcount or 0)
+            if deleted > 0:
+                changes.append(
+                    {
+                        "table": tbl_name,
+                        "action": "deleted_rows",
+                        "count": deleted,
+                        "detail": f"Deleted {deleted} rows from {tbl_name}",
+                    }
+                )
+
+        emp_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='employees'"
+        ).fetchone()
+        if emp_exists:
+            row = conn.execute(
+                "SELECT emp_id, salary FROM employees ORDER BY emp_id ASC LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                emp_id_val, old_salary = row[0], row[1]
+                new_salary = 999999.99 if old_salary != 999999.99 else 888888.88
+                cur = conn.execute(
+                    "UPDATE employees SET salary = ? WHERE emp_id = ?",
+                    (new_salary, emp_id_val),
+                )
+                updated = int(cur.rowcount or 0)
+                if updated > 0:
+                    changes.append(
+                        {
+                            "table": "employees",
+                            "action": "modified_value",
+                            "count": updated,
+                            "detail": (
+                                f"Changed 1 salary value in employees "
+                                f"(emp_id={emp_id_val}: {old_salary} -> {new_salary})"
+                            ),
+                        }
+                    )
+        conn.commit()
+
+    summary_parts = [c["detail"] for c in changes]
+    return {
+        "ok": True,
+        "target_file": str(tgt_path),
+        "changes": changes,
+        "message": (
+            "Demo target modified cleanly (source file untouched): "
+            + "; ".join(summary_parts)
+            + "."
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------

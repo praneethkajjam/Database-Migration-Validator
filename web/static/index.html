@@ -530,6 +530,28 @@
             <span class="perf-chip perf-chip-strong" id="perf-rps-label"></span>
           </div>
 
+          <!-- Demo Break-the-Data Interactive Card (Mode 3 only) -->
+          <section class="card demo-break-card hidden" id="demo-break-card">
+            <div class="demo-break-row">
+              <div>
+                <h3>See the checker catch changes</h3>
+                <p class="action-helper">
+                  This deletes a few rows from the copied database so you can see the checker catch the problem.
+                </p>
+              </div>
+              <div class="demo-break-actions">
+                <button type="button" class="btn btn-warning" id="btn-demo-break">
+                  Break the data
+                </button>
+                <button type="button" class="btn btn-primary hidden" id="btn-demo-validate">
+                  Validate only
+                </button>
+              </div>
+            </div>
+            <div id="demo-break-message" class="demo-break-msg hidden"></div>
+            <div id="demo-before-after-bar" class="demo-compare-bar hidden"></div>
+          </section>
+
           <!-- 5 Metric Cards -->
           <section class="metrics-grid">
             <div class="metric-card">

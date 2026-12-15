@@ -47,6 +47,7 @@ from web.sample_data import (  # noqa: E402
     DEMO_FAILED_EXPLANATION,
     DEMO_SIZE_PRESETS,
     build_manual_check_info,
+    break_demo_target_database,
     create_demo_databases,
     create_empty_target_database,
     detect_same_server,
@@ -219,6 +220,8 @@ class _AppState:
         self.created_by_app: bool = False
         self.current_mode: str = "mode1"
         self.demo_metrics: dict[str, Any] | None = None
+        self.demo_baseline_summary: dict[str, Any] | None = None
+        self.demo_break_changes: list[dict[str, Any]] = []
 
 
 STATE = _AppState()
@@ -343,6 +346,8 @@ def _build_results_payload(
     same_server: bool = False,
     created_by_app: bool = False,
     demo_metrics: dict[str, Any] | None = None,
+    demo_baseline_summary: dict[str, Any] | None = None,
+    demo_break_changes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     total_tables = len(val_results)
     correct_count = sum(1 for r in val_results if r.status == STATUS_CORRECT)
@@ -360,6 +365,19 @@ def _build_results_payload(
         item["duration_seconds"] = m.duration_seconds if m else None
         item["migration_status"] = m.status if m else None
         item["error_notes"] = r.error_message or (m.error_message if m else "")
+        diff_parts: list[str] = []
+        if r.source_rows != r.target_rows:
+            diff_parts.append(
+                f"Rows: {r.source_rows:,} -> {r.target_rows:,} ({r.target_rows - r.source_rows:+d})"
+            )
+        if r.sample_mismatches > 0:
+            diff_parts.append(
+                f"Values: {r.sample_mismatches}/{r.sample_checked} sampled row(s) differ"
+            )
+        elif not r.aggregates_match:
+            diff_parts.append("Values: column aggregate mismatch")
+        item["row_diff"] = r.target_rows - r.source_rows
+        item["diff_summary"] = "; ".join(diff_parts)
         item["demo_note"] = (
             DEMO_FAILED_EXPLANATION if (is_demo and cat == "failed") else ""
         )
@@ -380,6 +398,23 @@ def _build_results_payload(
     )
 
     resolved_tgt_name = target_database_name or (tgt_cfg.database if tgt_cfg else None)
+    current_summary = {
+        "total_tables": total_tables,
+        "transferred_correctly": correct_count,
+        "partially_transferred": partial_count,
+        "failed": failed_count,
+        "success_pct": success_pct,
+    }
+    demo_comparison = (
+        {
+            "before": dict(demo_baseline_summary),
+            "after": dict(current_summary),
+            "changes": list(demo_break_changes or []),
+        }
+        if (is_demo and demo_baseline_summary is not None)
+        else None
+    )
+
     return {
         "has_results": total_tables > 0,
         "is_demo": is_demo,
@@ -393,13 +428,8 @@ def _build_results_payload(
         "same_server": bool(same_server),
         "created_by_app": bool(created_by_app),
         "demo_metrics": demo_metrics,
-        "summary": {
-            "total_tables": total_tables,
-            "transferred_correctly": correct_count,
-            "partially_transferred": partial_count,
-            "failed": failed_count,
-            "success_pct": success_pct,
-        },
+        "demo_comparison": demo_comparison,
+        "summary": current_summary,
         "results": rows,
         "migration_results": [asdict(m) for m in mig_results],
         "manual_check": manual_check,
@@ -913,6 +943,8 @@ def _start_demo_job(
     with STATE.lock:
         STATE.current_mode = "mode3"
         STATE.demo_metrics = None
+        STATE.demo_baseline_summary = None
+        STATE.demo_break_changes = []
     if reset:
         reset_demo_directory(Path(DEMO_DIR_NAME))
         with STATE.lock:
@@ -1295,6 +1327,35 @@ def clear_all_history(mode: str | None = Query(default=None)) -> dict[str, Any]:
     return {"ok": True, "deleted_count": deleted_count}
 
 
+def _execute_readonly_validation(
+    src_cfg: ConnectionConfig,
+    tgt_cfg: ConnectionConfig,
+    selected_tables: list[str] | None,
+    sample_size: int = 100,
+) -> tuple[list[TableValidationResult], list[str]]:
+    """Shared read-only validation runner used by both Mode 1/2 and Mode 3 demo."""
+    for label, cfg in (("source", src_cfg), ("target", tgt_cfg)):
+        if cfg.db_type == "sqlite" and cfg.database != ":memory:":
+            if not cfg.database or not Path(cfg.database).exists():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"SQLite {label} file not found: {cfg.database or '(empty path)'}",
+                )
+
+    try:
+        with get_adapter(src_cfg) as src, get_adapter(tgt_cfg) as tgt:
+            validator = MigrationValidator(src, tgt, sample_size=sample_size)
+            val_results = _normalize_validation_results(
+                validator.validate_all(selected_tables if selected_tables else None)
+            )
+            extra_tables = _compute_extra_target_tables(src, tgt)
+            return val_results, extra_tables
+    except Exception as exc:
+        safe_err = _sanitize_secret(str(exc), src_cfg.password, tgt_cfg.password)
+        logger.error("Validation run failed: %s", safe_err)
+        raise HTTPException(status_code=400, detail=f"Validation failed: {safe_err}") from exc
+
+
 @app.post("/api/validate")
 def run_validation(req: ValidateRequest) -> dict[str, Any]:
     """Read-only validation: compare existing source and target tables without writing."""
@@ -1332,28 +1393,12 @@ def run_validation(req: ValidateRequest) -> dict[str, Any]:
             extra=dict(tgt_cfg.extra),
         )
 
-    # Prevent SQLite from creating an empty file during read-only validation
-    for label, cfg in (("source", src_cfg), ("target", tgt_cfg)):
-        if cfg.db_type == "sqlite" and cfg.database != ":memory:":
-            if not cfg.database or not Path(cfg.database).exists():
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"SQLite {label} file not found: {cfg.database or '(empty path)'}",
-                )
-
-    try:
-        with get_adapter(src_cfg) as src, get_adapter(tgt_cfg) as tgt:
-            validator = MigrationValidator(src, tgt, sample_size=req.sample_size)
-            val_results = _normalize_validation_results(
-                validator.validate_all(
-                    req.selected_tables if req.selected_tables else None
-                )
-            )
-            extra_tables = _compute_extra_target_tables(src, tgt)
-    except Exception as exc:
-        safe_err = _sanitize_secret(str(exc), src_cfg.password, tgt_cfg.password)
-        logger.error("Validation run failed: %s", safe_err)
-        raise HTTPException(status_code=400, detail=f"Validation failed: {safe_err}") from exc
+    val_results, extra_tables = _execute_readonly_validation(
+        src_cfg,
+        tgt_cfg,
+        req.selected_tables if req.selected_tables else None,
+        sample_size=req.sample_size,
+    )
 
     now_iso = datetime.now(timezone.utc).isoformat()
     duration_sec = round(max(time.perf_counter() - start_mono, 0.0), 3)
@@ -1428,6 +1473,79 @@ def reset_demo(
     return _start_demo_job(background_tasks, reset=True, size=size)
 
 
+@app.post("/api/demo/break")
+def break_demo_data() -> dict[str, Any]:
+    """Modify ONLY demo_data/demo_target.db so 'Validate only' catches differences."""
+    demo_dir = Path(DEMO_DIR_NAME)
+    try:
+        res = break_demo_target_database(demo_dir)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with STATE.lock:
+        STATE.current_mode = "mode3"
+        if STATE.demo_baseline_summary is None and STATE.validation_results:
+            cur = _build_results_payload(
+                list(STATE.validation_results),
+                list(STATE.migration_results),
+                STATE.generated_at,
+                is_demo=True,
+            )
+            STATE.demo_baseline_summary = dict(cur["summary"])
+        STATE.demo_break_changes = list(res.get("changes") or [])
+    return res
+
+
+@app.post("/api/demo/validate")
+def validate_demo_only() -> dict[str, Any]:
+    """Read-only Validate only for Mode 3 demo (does NOT touch history.db)."""
+    demo_dir = Path(DEMO_DIR_NAME)
+    src_path = (demo_dir / "demo_source.db").resolve()
+    tgt_path = (demo_dir / "demo_target.db").resolve()
+    src_cfg = ConnectionConfig(db_type="sqlite", database=str(src_path))
+    tgt_cfg = ConnectionConfig(db_type="sqlite", database=str(tgt_path))
+
+    val_results, extra_tables = _execute_readonly_validation(src_cfg, tgt_cfg, None, sample_size=100)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    run_id = str(uuid.uuid4())
+    with STATE.lock:
+        STATE.current_mode = "mode3"
+        STATE.last_source = src_cfg
+        STATE.last_target = tgt_cfg
+        STATE.validation_results = val_results
+        STATE.generated_at = now_iso
+        STATE.is_demo = True
+        STATE.run_mode = "validated_only"
+        STATE.run_id = run_id
+        STATE.extra_target_tables = extra_tables
+        STATE.target_database_name = str(tgt_cfg.database)
+        STATE.database_created = True
+        STATE.created_by_app = True
+        STATE.same_server = False
+        baseline = dict(STATE.demo_baseline_summary) if STATE.demo_baseline_summary else None
+        changes = list(STATE.demo_break_changes)
+        demo_metrics = dict(STATE.demo_metrics) if STATE.demo_metrics else None
+
+    return _build_results_payload(
+        val_results,
+        [],
+        now_iso,
+        is_demo=True,
+        src_cfg=src_cfg,
+        tgt_cfg=tgt_cfg,
+        run_mode="validated_only",
+        run_id=run_id,
+        extra_target_tables=extra_tables,
+        target_database_name=str(tgt_cfg.database),
+        database_created=True,
+        same_server=False,
+        created_by_app=True,
+        demo_metrics=demo_metrics,
+        demo_baseline_summary=baseline,
+        demo_break_changes=changes,
+    )
+
+
 @app.post("/api/retry-failed")
 def retry_failed(
     req: MigrateRequest, background_tasks: BackgroundTasks
@@ -1454,6 +1572,12 @@ def get_results() -> dict[str, Any]:
         same_server = STATE.same_server
         created_by_app = STATE.created_by_app
         demo_metrics = dict(STATE.demo_metrics) if (is_demo and STATE.demo_metrics) else None
+        demo_baseline = (
+            dict(STATE.demo_baseline_summary)
+            if (is_demo and STATE.demo_baseline_summary)
+            else None
+        )
+        demo_changes = list(STATE.demo_break_changes) if is_demo else []
 
     return _build_results_payload(
         val_results,
@@ -1470,6 +1594,8 @@ def get_results() -> dict[str, Any]:
         same_server=same_server,
         created_by_app=created_by_app,
         demo_metrics=demo_metrics,
+        demo_baseline_summary=demo_baseline,
+        demo_break_changes=demo_changes,
     )
 
 
