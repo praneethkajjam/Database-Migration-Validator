@@ -1,24 +1,37 @@
 # Generic Database Migration Validator
 
-**Quick start: run the app and click Start demo**
+Generic Database Migration Validator is a web-based tool that copies schemas and table rows from any supported SQL database (MySQL/MariaDB, PostgreSQL, SQL Server, Oracle, or SQLite) to any other supported SQL dialect and automatically checks every migrated table for integrity. Built for data engineers, DBAs, and backend developers migrating or auditing databases, it pairs foreign-key-ordered batch copying with a clear per-table pass/partial/fail dashboard showing row counts, column aggregates, and sample-row mismatches. Unlike CLI-only dump tools, it includes a one-click interactive SQLite demo—complete with dataset size presets and a live **Break the data** integrity test—so anyone can explore the full workflow without installing databases or entering credentials.
+
+## Quick start: run the app and click Start demo
 
 ```bash
 cd db_migrator
 python -m pip install -r requirements.txt
-python -m uvicorn web.main:app --reload --port 8000
+python -m uvicorn web.main:app --port 8000
 ```
 
-Open `http://localhost:8000` and try **Mode 3: Interactive SQLite Demo** directly from the landing page — no external database, credentials, or Docker required.
+Open `http://localhost:8000`, pick a dataset size (**Small** 3,030 rows by default, **Medium** 14,990 rows, or **Large** 51,175 rows), and click **Start demo** — no external database, credentials, or Docker required.
+
+### Preview
+
+![Landing page setup options](docs/screenshots/01-landing.png)
+*Choose between the one-click Demo, Mode 1 (your own databases), or Mode 2 (generate sample databases on your server).*
+
+![Demo results dashboard](docs/screenshots/03-demo-results.png)
+*Per-table pass/partial/fail validation dashboard showing metric cards, Chart.js graphs, and diagnostics.*
+
+![Break the data and Validate only comparison](docs/screenshots/04-break-data.png)
+*Using "Break the data" + "Validate only" catches missing rows and modified values with a Before → After comparison.*
 
 ### Mode 3: Try the demo (no database needed)
 
-Choose a dataset size (**Small** default ~3,030 rows finishing in a few seconds, **Medium** ~15,000 rows, or **Large** 50,000+ rows) and click **Start demo**:
+Choose a dataset size (**Small (Default · 3,030 rows)**, **Medium (~15,000 rows · 14,990 rows)**, or **Large (50,000+ rows · 51,175 rows)**) and click **Start demo**:
 
 - **Guided steps & progress**: Tracks planned row counts and the current table across three checked steps (`1. Sample data created`, `2. Data copied to the target`, `3. Data checked`) while running and on the results dashboard.
-- **Plain metric explanations & throughput**: Shows plain-English definitions below every dashboard card, migration time + rows/sec, and an explicit note on the intentionally failed table (`problematic_records`).
-- **Break the data & Validate only**: Click **Break the data** to delete a few rows in 3 tables and alter 1 value inside `demo_data/demo_target.db` (without touching `demo_source.db`), then click **Validate only** to see changed tables marked **Partial** with row/value diffs and a **Before → After** metric comparison.
+- **Plain metric explanations & throughput**: Shows plain-English definitions below every dashboard card (`Correct`, `Partial`, `Failed`, `Success %`), migration time + rows/sec, and an explicit note (`"This table was made to fail on purpose so you can see how errors are reported."`) on `problematic_records`.
+- **Break the data & Validate only**: Click **Break the data** to delete rows in 3 tables (`activity_logs`, `assignments`, `special_chars_notes`) and alter 1 `salary` value in `employees` inside `demo_data/demo_target.db` (never modifying `demo_source.db`), then click **Validate only** to see changed tables marked **Partially transferred** with row/value diffs and a **Before → After Comparison** strip.
 - **Check it manually**: Shows the full paths of `demo_data/demo_source.db` and `demo_data/demo_target.db` plus copyable SQLite verification queries for **DB Browser for SQLite**.
-- **Reset demo**: Confirms and deletes the `demo_data/` SQLite files and demo results, returning to the demo start screen. Demo runs never save to Mode 1 History.
+- **Reset demo**: Confirms and deletes the `demo_data/` SQLite files (`demo_source.db`, `demo_target.db`, `demo_migration_results.json`) and demo results, returning to the demo start screen. Demo runs never save to Mode 1 History.
 
 ### Mode 1: I have my own database
 
@@ -43,7 +56,7 @@ Every Mode 1 run (**Migrate and Validate**, **Validate only**, and **Retry Faile
 
 Choose **I have a database server but no data** to log into your database server and create **both**:
 
-- `migration_demo_source` (**Create sample source database**): 10 sample tables (~2,440 rows, mixed types, foreign keys, `NULL`s, and one intentionally problematic table).
+- `migration_demo_source` (**Create sample source database**): 10 sample tables (2,445 rows, mixed types, foreign keys, `NULL`s, large text/BLOBs, reserved-word column names, and one intentionally problematic table `problematic_records`).
 - `migration_demo_target` (**Create empty target database**): a fresh empty target database on the same server, or enable **Use a different server or database type for the target** to test cross-dialect migration (e.g. MySQL → PostgreSQL).
 
 Existing databases are never dropped or modified without your confirmation. The **Your test databases** panel shows live table row counts, and **Clean up demo databases** removes only the `migration_demo_source` and `migration_demo_target` databases created by this app.
@@ -57,7 +70,38 @@ After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** pane
 - Copy or download ready-to-run verification queries (**Download SQL script** -> `verify_migration.sql`) to list tables, check `SELECT COUNT(*)` per table, and inspect sample rows (`SELECT * ... LIMIT 10`).
 - Use **Download sample data script** (`sample_data.sql`) to inspect or manually import the seed schema and rows.
 
-A pluggable Python + SQLAlchemy 2.x database migration and validation framework with a FastAPI + HTML/JS dashboard.
+## Screenshots
+
+![Interactive Demo Walkthrough](docs/screenshots/demo.gif)
+*End-to-end Demo walkthrough: Start demo → View results → Break the data → Validate only.*
+
+1. **Landing page (`01-landing.png`)**
+   ![Landing page with three modes and Start demo](docs/screenshots/01-landing.png)
+   *Choose a Demo dataset size (`Small`, `Medium`, or `Large`), connect your own databases (Mode 1), or seed a test server (Mode 2).*
+
+2. **Demo in progress (`02-demo-running.png`)**
+   ![Demo migration in progress](docs/screenshots/02-demo-running.png)
+   *Live 3-step guided checklist, planned row count badge, current table pill, and progress bar.*
+
+3. **Demo results dashboard (`03-demo-results.png`)**
+   ![Demo results dashboard](docs/screenshots/03-demo-results.png)
+   *Dashboard showing 10 tables (8 Correct, 1 Partial, 1 intentional Fail), plain card explanations, throughput, charts, and diagnostics.*
+
+4. **After "Break the data" & "Validate only" (`04-break-data.png`)**
+   ![Dashboard after Break the data and Validate only](docs/screenshots/04-break-data.png)
+   *Before → After metric comparison strip and partial table diagnostics highlighting row-count and sample-value mismatches.*
+
+5. **"Check it manually" panel (`05-check-manually.png`)**
+   ![Check it manually SQL verification panel](docs/screenshots/05-check-manually.png)
+   *Copyable verification SQL, DB Browser for SQLite file paths, and downloadable SQL scripts.*
+
+6. **Mode 1 connection form (`06-mode1-form.png`)**
+   ![Empty Mode 1 connection form](docs/screenshots/06-mode1-form.png)
+   *Mode 1 starts empty with no demo defaults (`Select database type`) and includes the Mode 1-only `Results | History` tabs.*
+
+7. **Mode 2 server setup (`07-mode2.png`)**
+   ![Mode 2 server sample-database setup](docs/screenshots/07-mode2.png)
+   *Mode 2 login screen for provisioning `migration_demo_source` and `migration_demo_target` on your own database server.*
 
 ## Supported Databases
 
@@ -89,6 +133,9 @@ db_migrator/
 ├── migrate.py                # MigrationEngine (FK order, batch copy, retry, logging)
 ├── validate.py               # MigrationValidator (counts, schema, aggregates, 100-row sample)
 ├── seed_data.py              # Sample 9-table source DB generator with edge cases
+├── docs/
+│   ├── GITHUB_ABOUT.md       # Repository About, topics, resume, and report summaries
+│   └── screenshots/          # Demo and UI screenshots + walkthrough GIF
 ├── web/
 │   ├── main.py               # FastAPI backend
 │   ├── history_store.py      # SQLite adapter for Mode 1 run history
