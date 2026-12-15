@@ -271,23 +271,18 @@
         <section class="card progress-card hidden" id="progress-panel">
           <div id="demo-stepper" class="demo-stepper hidden">
             <div class="step-item" data-step="creating">
-              <span class="step-dot">1</span>
-              <span class="step-label">Creating sample data</span>
+              <span class="step-dot" data-num="1">1</span>
+              <span class="step-label">1. Sample data created</span>
             </div>
             <span class="step-arrow" aria-hidden="true">→</span>
             <div class="step-item" data-step="migrating">
-              <span class="step-dot">2</span>
-              <span class="step-label">Migrating</span>
+              <span class="step-dot" data-num="2">2</span>
+              <span class="step-label">2. Data copied to the target</span>
             </div>
             <span class="step-arrow" aria-hidden="true">→</span>
             <div class="step-item" data-step="validating">
-              <span class="step-dot">3</span>
-              <span class="step-label">Validating</span>
-            </div>
-            <span class="step-arrow" aria-hidden="true">→</span>
-            <div class="step-item" data-step="done">
-              <span class="step-dot">4</span>
-              <span class="step-label">Done</span>
+              <span class="step-dot" data-num="3">3</span>
+              <span class="step-label">3. Data checked</span>
             </div>
           </div>
 
@@ -524,22 +519,27 @@
             <div class="metric-card">
               <span class="metric-label">Total Tables</span>
               <span class="metric-value" id="metric-total">0</span>
+              <span class="metric-explain">Total tables checked in this run</span>
             </div>
             <div class="metric-card metric-correct">
               <span class="metric-label">Transferred Correctly</span>
               <span class="metric-value" id="metric-correct">0</span>
+              <span class="metric-explain">Correct = every row and column matched</span>
             </div>
             <div class="metric-card metric-partial">
               <span class="metric-label">Partially Transferred</span>
               <span class="metric-value" id="metric-partial">0</span>
+              <span class="metric-explain">Partial = the table arrived but some rows or values differ</span>
             </div>
             <div class="metric-card metric-failed">
               <span class="metric-label">Failed</span>
               <span class="metric-value" id="metric-failed">0</span>
+              <span class="metric-explain">Failed = the table could not be copied</span>
             </div>
             <div class="metric-card metric-rate">
               <span class="metric-label">Success %</span>
               <span class="metric-value" id="metric-success-pct">0%</span>
+              <span class="metric-explain">Share of tables where all rows matched</span>
             </div>
           </section>
 

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const DEMO_STEPS = ["creating", "migrating", "validating", "done"];
+  const DEMO_STEPS = ["creating", "migrating", "validating"];
   const MIGRATE_STEPS = ["migrating", "validating", "done"];
 
   const state = {
@@ -507,17 +507,24 @@
     const stepItems = container.querySelectorAll(".step-item");
     const activeIdx = stepOrder.indexOf(currentStep);
 
-    stepItems.forEach((item) => {
+    stepItems.forEach((item, listIdx) => {
       const stepName = item.getAttribute(attrName);
       const idx = stepOrder.indexOf(stepName);
+      const dot = item.querySelector(".step-dot");
+      const origNum = dot ? (dot.getAttribute("data-num") || String(listIdx + 1)) : "";
       item.classList.remove("active", "done", "error");
 
       if (isError && idx === Math.max(activeIdx, 0)) {
         item.classList.add("error");
+        if (dot) dot.textContent = origNum;
       } else if (currentStep === "done" || (activeIdx >= 0 && idx < activeIdx)) {
         item.classList.add("done");
+        if (dot) dot.textContent = "✓";
       } else if (idx === activeIdx) {
         item.classList.add("active");
+        if (dot) dot.textContent = origNum;
+      } else if (dot) {
+        dot.textContent = origNum;
       }
     });
   }
@@ -1120,6 +1127,13 @@
     els.emptyState.classList.add("hidden");
     els.dashboardContent.classList.remove("hidden");
     els.btnDownloadCsvTop.classList.remove("hidden");
+
+    if (payload.is_demo && state.mode === "demo") {
+      els.progressPanel.classList.remove("hidden");
+      els.demoStepper.classList.remove("hidden");
+      els.migrateStepper.classList.add("hidden");
+      updateDemoStepper("done", false);
+    }
 
     if (els.savedRunBanner) {
       if (payload.is_history_view && payload.run_id) {
