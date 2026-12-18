@@ -30,3 +30,4 @@ When `DATABASE_URL` is unset, the platform database is disabled and existing Dem
 - Session tokens and verification/reset tokens are stored only as hashes (`token_hash`).
 - `audit_log` and `activity_logs` are append-only (updates and deletes are blocked).
 - Phase 6 (Admin Dashboard) uses the existing Phase 2–5 PostgreSQL schema with no extra schema migration, querying aggregates (`COUNT`, `GROUP BY`) and joined user metadata (`LEFT OUTER JOIN`) without N+1 queries.
+- Phase 7 (User Dashboard) reuses the existing `users`, `migration_history`, and `activity_logs` tables with no extra schema migration, enforcing `user_id == authenticated_user.id` filtering on all personal dashboard, migration, validation, and database activity queries.

@@ -29,8 +29,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 6. **[Done] Phase 6 — Admin dashboard**
    Implemented `GET /api/admin/overview`, `GET /api/admin/migrations` (+ detail), enhanced `GET /api/admin/users` (search/role/status filters + bulk migration counts, zero N+1), and responsive sidebar-navigated Admin Dashboard UI (`Overview`, `User Management`, `Migration Monitoring`, `Activity Logs`, and `OWNER`-only `Administrator Management`) with loading, empty, error, and detail modal states.
 
-7. **Phase 7 — User dashboard**
-   Provide a user profile page with edit form, personal migration history, run statuses, validation details, and database operation history.
+7. **[Done] Phase 7 — User dashboard**
+   Implemented `auth/user_router.py` and enhanced `audit/router.py` with strictly session-isolated endpoints (`GET /api/user/dashboard`, `GET/PATCH /api/user/profile`, `GET /api/user/migrations`, `GET /api/user/migrations/{migration_id}`, `GET /api/user/migrations/{migration_id}/validation`, `GET /api/user/activity`, and `GET /dashboard`), persisting sanitized Mode 1/2 runs to `migration_history` when configured, alongside the responsive 5-tab `#user-view` User Dashboard (`Overview`, `My Profile`, `Migration History`, `Validation Results`, `Database Activity`) with profile editing, protected-field rejection, pagination/filtering, and BOLA/IDOR enforcement.
 
 8. **Phase 8 — Multi-tenant backend isolation & security hardening**
    Remove shared global state; isolate jobs, connections, and per-session temporary demo folders (with cleanup) per user; move Mode 1 history from local `history.db` to per-user PostgreSQL records; add SSRF protection blocking private/internal network targets and the app's own database; mark running jobs as interrupted on startup; support concurrent users safely.
