@@ -18,6 +18,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     event,
@@ -233,9 +234,13 @@ class MigrationHistory(Base):
 
 
 class ActivityLog(Base):
-    """User and system activity log for monitoring and troubleshooting."""
+    """Append-only user and system activity log for monitoring and troubleshooting."""
 
     __tablename__ = "activity_logs"
+    __table_args__ = (
+        Index("ix_activity_logs_user_created", "user_id", "created_at"),
+        Index("ix_activity_logs_event_created", "event_type", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -245,7 +250,24 @@ class ActivityLog(Base):
         index=True,
     )
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    action_description: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    source_db_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    target_db_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tables_processed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rows_processed: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # PRIVACY: Store ONLY sanitized aggregate/table counts in validation_summary.
+    # Never write passwords, hosts, ports, connection strings, or customer row data.
+    validation_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # PRIVACY: Only sanitized details (dialects, counts, sanitized error summaries) may be written here.
     # Never write passwords, full connection strings, hostnames, ports, usernames, or customer row data.
     details: Mapped[dict[str, Any]] = mapped_column(
@@ -310,3 +332,13 @@ def _prevent_audit_log_update(_mapper: Any, _connection: Any, _target: Any) -> N
 @event.listens_for(AuditLog, "before_delete")
 def _prevent_audit_log_delete(_mapper: Any, _connection: Any, _target: Any) -> None:
     raise ValueError("audit_log is append-only and cannot be deleted")
+
+
+@event.listens_for(ActivityLog, "before_update")
+def _prevent_activity_log_update(_mapper: Any, _connection: Any, _target: Any) -> None:
+    raise ValueError("activity_logs is append-only and cannot be modified")
+
+
+@event.listens_for(ActivityLog, "before_delete")
+def _prevent_activity_log_delete(_mapper: Any, _connection: Any, _target: Any) -> None:
+    raise ValueError("activity_logs is append-only and cannot be deleted")
