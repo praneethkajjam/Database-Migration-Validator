@@ -26,52 +26,40 @@
   <div id="landing-view" class="landing-shell">
     <div class="landing-container">
       <header class="landing-header">
-        <div class="brand-row">
-          <span class="logo-badge">DB</span>
-          <span class="brand-name">Generic Database Migration Validator</span>
-        </div>
         <h1>Choose your setup</h1>
         <p class="landing-subtitle">
           Migrate schemas and data across SQL dialects, then verify row counts, aggregates, and sample rows.
         </p>
       </header>
 
-      <!-- Hero Card: Mode 3 Demo (default) -->
-      <section class="hero-card" aria-labelledby="hero-title">
-        <div class="hero-badge">Recommended quick start</div>
-        <h2 id="hero-title">Try the demo: no database needed</h2>
-        <button type="button" id="btn-start-demo" class="btn btn-hero">
-          Start demo
-        </button>
-        <p class="hero-note">
-          Takes about 30 seconds. Nothing is installed or changed on your computer.
-        </p>
-      </section>
-
-      <!-- Secondary Mode Cards -->
+      <!-- Two Equal Setup Mode Cards -->
       <div class="secondary-modes-grid">
-        <section class="mode-card" id="card-mode-1">
+        <section class="mode-card" id="card-mode-1" tabindex="0">
           <div class="mode-tag">Mode 1</div>
           <h3>I have my own database</h3>
           <p>
-            Connect your existing source and target databases, choose tables, run migration, and inspect validation results.
+            Migrate between your own databases and check the results. Includes run history.
           </p>
-          <button type="button" id="btn-enter-mode-1" class="btn btn-outline">
+          <button type="button" id="btn-enter-mode-1" class="btn btn-primary">
             Connect own databases
           </button>
         </section>
 
-        <section class="mode-card" id="card-mode-2">
+        <section class="mode-card" id="card-mode-2" tabindex="0">
           <div class="mode-tag">Mode 2</div>
           <h3>I have a database server but no data</h3>
           <p>
-            Log into your database server, create a fresh sample database with test tables, and run a full migration.
+            Create sample test databases on your server and try a migration safely.
           </p>
-          <button type="button" id="btn-enter-mode-2" class="btn btn-outline">
+          <button type="button" id="btn-enter-mode-2" class="btn btn-primary">
             Create sample database
           </button>
         </section>
       </div>
+
+      <p class="landing-demo-hint">
+        Just want to look around? Click Try demo in the top right. No database needed.
+      </p>
     </div>
   </div>
 
