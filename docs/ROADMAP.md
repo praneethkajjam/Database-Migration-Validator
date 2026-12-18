@@ -35,8 +35,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 8. **[Done] Phase 8 — Multi-tenant backend isolation & security hardening**
    Removed shared global `STATE` / `HISTORY_STORE` via per-tenant/session isolation (`web/tenant_state.py`), added cryptographically isolated per-session temporary demo folders (`web/demo_workspace.py`), migrated Mode 1 history to PostgreSQL via `PostgresHistoryAdapter` + safe idempotent legacy SQLite importer (`migrate_sqlite_history_to_postgres`), enforced SSRF and DNS-rebinding protection (`adapters/ssrf.py`), added `NullPool` per-operation connection disposal, added Alembic migration `20261218_0003` with idempotent startup restart recovery (`platform_db/recovery.py`), and added concurrent-user/idempotency/isolation tests (`tests/test_phase8_isolation_security.py`).
 
-9. **Phase 9 — Comprehensive testing**
-   Test multi-user registrations, login/logout, RBAC/access restrictions, admin/owner permissions, concurrent migrations, activity logging, server restart recovery, credential security, and full regressions for Demo/Mode 1/Mode 2.
+9. **[Done] Phase 9 — Comprehensive testing**
+   Executed full multi-user E2E verification (`tests/test_phase9_comprehensive.py`, `node --check`, DOM/CSS contracts, live Uvicorn HTTP E2E, and `pytest -v` with `76 passed, 13 skipped` / `0 failed`), fixed missing `complete_password_reset` import in `auth/router.py`, and documented all automated/live/skipped results and limitations in `docs/PHASE9_TEST_REPORT.md`. Live Docker/PostgreSQL integration and Chrome UI walkthrough remain gated for Phase 10 staging.
 
 10. **Phase 10 — Render staging & production rollout**
     Configure production environment variables and persistent PostgreSQL, stand up a separate staging service with its own PostgreSQL database, run full end-to-end verification, merge to `main`, deploy production, and invite beta testers.

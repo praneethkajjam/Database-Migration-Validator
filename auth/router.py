@@ -13,6 +13,7 @@ from auth.email_service import EmailConfigError, EmailDeliveryError
 from auth.service import (
     AuthError,
     change_user_password,
+    complete_password_reset,
     confirm_email_change_token,
     delete_own_account,
     ensure_csrf_token_for_request,
