@@ -22,7 +22,7 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261218c" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218d" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -52,6 +52,7 @@
           <span aria-hidden="true">▾</span>
         </button>
         <div id="user-menu-dropdown" class="user-menu-dropdown hidden" role="menu">
+          <button type="button" id="btn-nav-admin" class="user-menu-item hidden" role="menuitem">Admin Dashboard</button>
           <button type="button" id="btn-nav-profile" class="user-menu-item" role="menuitem">Profile</button>
           <button type="button" id="btn-nav-logout" class="user-menu-item user-menu-item-danger" role="menuitem">Log out</button>
         </div>
@@ -352,6 +353,356 @@
         </section>
       </div>
     </section>
+  </div>
+
+  <!-- Admin Dashboard View (ADMIN / OWNER only) -->
+  <div id="admin-view" class="admin-view-wrap hidden">
+    <div class="admin-shell">
+      <aside class="admin-sidebar" aria-label="Admin dashboard navigation">
+        <div class="admin-sidebar-header">
+          <div>
+            <h2>Admin Console</h2>
+            <p class="muted-small" id="admin-sidebar-user"></p>
+          </div>
+          <span id="admin-role-badge" class="mode-pill">ADMIN</span>
+        </div>
+
+        <nav class="admin-nav-list" aria-label="Admin sections">
+          <button type="button" id="admin-nav-overview" class="admin-nav-item active" data-admin-tab="overview" aria-current="page">Overview</button>
+          <button type="button" id="admin-nav-users" class="admin-nav-item" data-admin-tab="users">User Management</button>
+          <button type="button" id="admin-nav-migrations" class="admin-nav-item" data-admin-tab="migrations">Migration Monitoring</button>
+          <button type="button" id="admin-nav-activity" class="admin-nav-item" data-admin-tab="activity">Activity Logs</button>
+          <button type="button" id="admin-nav-admins" class="admin-nav-item hidden" data-admin-tab="admins">Administrator Management</button>
+        </nav>
+
+        <div class="admin-sidebar-footer">
+          <button type="button" id="btn-admin-refresh" class="btn btn-outline btn-full">Refresh view</button>
+          <button type="button" id="btn-admin-back" class="btn btn-outline btn-full">← Back to Setup</button>
+        </div>
+      </aside>
+
+      <main class="admin-main">
+        <div id="admin-loading" class="admin-loading-bar hidden" role="status" aria-live="polite">Loading platform data...</div>
+        <div id="admin-alert" class="auth-feedback is-error hidden" role="alert"></div>
+
+        <!-- Tab 1: Overview -->
+        <section id="admin-panel-overview" class="admin-panel" aria-labelledby="admin-overview-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="admin-overview-heading">Platform Overview</h2>
+              <p class="muted-small">Live user, migration, validation, and activity totals from PostgreSQL.</p>
+            </div>
+          </div>
+
+          <div class="admin-metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">Total Users</div>
+              <div class="metric-value" id="admin-stat-total-users">0</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Active Users</div>
+              <div class="metric-value" id="admin-stat-active-users">0</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Migration Attempts</div>
+              <div class="metric-value" id="admin-stat-total-migrations">0</div>
+            </div>
+            <div class="metric-card metric-correct">
+              <div class="metric-label">Successful</div>
+              <div class="metric-value" id="admin-stat-success-migrations">0</div>
+            </div>
+            <div class="metric-card metric-partial">
+              <div class="metric-label">Partial</div>
+              <div class="metric-value" id="admin-stat-partial-migrations">0</div>
+            </div>
+            <div class="metric-card metric-failed">
+              <div class="metric-label">Failed</div>
+              <div class="metric-value" id="admin-stat-failed-migrations">0</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Validations</div>
+              <div class="metric-value" id="admin-stat-total-validations">0</div>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div class="results-header">
+              <div>
+                <h3>Recent Platform Activities</h3>
+                <p class="muted-small">Newest sanitized events across users, connections, migrations, validations, and administration.</p>
+              </div>
+              <button type="button" id="btn-overview-view-all-act" class="btn btn-outline btn-xs">View all logs →</button>
+            </div>
+            <div id="admin-recent-empty" class="admin-empty-state hidden">No recent platform activities recorded yet.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>User</th>
+                    <th>Event</th>
+                    <th>Dialects</th>
+                    <th>Status</th>
+                    <th class="num">Duration</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-recent-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: User Management -->
+        <section id="admin-panel-users" class="admin-panel hidden" aria-labelledby="admin-users-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="admin-users-heading">User Management</h2>
+              <p class="muted-small">Search accounts, filter by role or status, inspect user activity, and manage access.</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-filters-row">
+              <input type="search" id="admin-user-search" class="input" placeholder="Search name or email..." aria-label="Search users" />
+              <select id="admin-user-role-filter" class="input" aria-label="Filter by role">
+                <option value="">All roles</option>
+                <option value="USER">USER</option>
+                <option value="ADMIN">ADMIN</option>
+                <option value="OWNER">OWNER</option>
+              </select>
+              <select id="admin-user-status-filter" class="input" aria-label="Filter by status">
+                <option value="">All statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+                <option value="unverified">Unverified</option>
+              </select>
+              <button type="button" id="btn-admin-users-reset" class="btn btn-outline">Reset</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div id="admin-users-empty" class="admin-empty-state hidden">No users match the current filters.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Registered</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Last Login</th>
+                    <th class="num">Migrations</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-users-tbody"></tbody>
+              </table>
+            </div>
+            <div class="admin-pagination">
+              <button type="button" id="btn-admin-users-prev" class="btn btn-xs btn-outline">← Previous</button>
+              <span id="admin-users-page-info" class="muted-small">Page 1 of 1</span>
+              <button type="button" id="btn-admin-users-next" class="btn btn-xs btn-outline">Next →</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Migration Monitoring -->
+        <section id="admin-panel-migrations" class="admin-panel hidden" aria-labelledby="admin-mig-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="admin-mig-heading">Migration Monitoring</h2>
+              <p class="muted-small">Sanitized migration runs across all users (never exposes credentials, hosts, or customer row data).</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-filters-row admin-filters-row-wide">
+              <input type="search" id="admin-mig-search" class="input" placeholder="Search user or dialect..." aria-label="Search migrations" />
+              <select id="admin-mig-status" class="input" aria-label="Filter by migration status">
+                <option value="">All statuses</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="PARTIAL">PARTIAL</option>
+                <option value="FAILED">FAILED</option>
+                <option value="STARTED">STARTED</option>
+              </select>
+              <select id="admin-mig-src-type" class="input" aria-label="Source database type">
+                <option value="">All sources</option>
+                <option value="sqlite">sqlite</option>
+                <option value="mysql">mysql</option>
+                <option value="postgres">postgres</option>
+                <option value="mssql">mssql</option>
+                <option value="oracle">oracle</option>
+              </select>
+              <select id="admin-mig-tgt-type" class="input" aria-label="Target database type">
+                <option value="">All targets</option>
+                <option value="sqlite">sqlite</option>
+                <option value="mysql">mysql</option>
+                <option value="postgres">postgres</option>
+                <option value="mssql">mssql</option>
+                <option value="oracle">oracle</option>
+              </select>
+              <input type="date" id="admin-mig-from" class="input" aria-label="Migrations from date" />
+              <input type="date" id="admin-mig-to" class="input" aria-label="Migrations to date" />
+              <button type="button" id="btn-admin-mig-reset" class="btn btn-outline">Reset</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div id="admin-mig-empty" class="admin-empty-state hidden">No migration records match the current filters.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>User</th>
+                    <th>Dialects</th>
+                    <th>Status</th>
+                    <th class="num">Tables</th>
+                    <th class="num">Rows</th>
+                    <th class="num">Duration</th>
+                    <th>Validation</th>
+                    <th>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-mig-tbody"></tbody>
+              </table>
+            </div>
+            <div class="admin-pagination">
+              <button type="button" id="btn-admin-mig-prev" class="btn btn-xs btn-outline">← Previous</button>
+              <span id="admin-mig-page-info" class="muted-small">Page 1 of 1</span>
+              <button type="button" id="btn-admin-mig-next" class="btn btn-xs btn-outline">Next →</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Activity Logs -->
+        <section id="admin-panel-activity" class="admin-panel hidden" aria-labelledby="admin-act-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="admin-act-heading">Activity Logs</h2>
+              <p class="muted-small">Immutable audit trail across registration, logins, connections, migrations, validations, profile edits, and admin actions.</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-filters-row admin-filters-row-wide">
+              <input type="search" id="admin-act-search" class="input" placeholder="Search user, event, error..." aria-label="Search activity logs" />
+              <input type="text" id="admin-act-user-id" class="input" placeholder="User ID (optional)" aria-label="Filter by user ID" />
+              <select id="admin-act-type" class="input" aria-label="Filter by activity type">
+                <option value="">All event types</option>
+                <option value="AUTH_REGISTER">AUTH_REGISTER</option>
+                <option value="AUTH_LOGIN">AUTH_LOGIN</option>
+                <option value="AUTH_LOGOUT">AUTH_LOGOUT</option>
+                <option value="DB_CONNECT_SOURCE">DB_CONNECT_SOURCE</option>
+                <option value="DB_CONNECT_TARGET">DB_CONNECT_TARGET</option>
+                <option value="MIGRATION_STARTED">MIGRATION_STARTED</option>
+                <option value="MIGRATION_COMPLETED">MIGRATION_COMPLETED</option>
+                <option value="VALIDATION_STARTED">VALIDATION_STARTED</option>
+                <option value="VALIDATION_COMPLETED">VALIDATION_COMPLETED</option>
+                <option value="PROFILE_DISPLAY_NAME_UPDATED">PROFILE_DISPLAY_NAME_UPDATED</option>
+                <option value="PROFILE_PASSWORD_CHANGED">PROFILE_PASSWORD_CHANGED</option>
+                <option value="ADMIN_APPOINT_ADMIN">ADMIN_APPOINT_ADMIN</option>
+                <option value="ADMIN_REMOVE_ADMIN">ADMIN_REMOVE_ADMIN</option>
+                <option value="ADMIN_USER_ACTIVATED">ADMIN_USER_ACTIVATED</option>
+                <option value="ADMIN_USER_DEACTIVATED">ADMIN_USER_DEACTIVATED</option>
+              </select>
+              <select id="admin-act-status" class="input" aria-label="Filter by operation status">
+                <option value="">All statuses</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="FAILED">FAILED</option>
+                <option value="PARTIAL">PARTIAL</option>
+                <option value="PASSED">PASSED</option>
+                <option value="MISMATCHES">MISMATCHES</option>
+                <option value="STARTED">STARTED</option>
+              </select>
+              <input type="date" id="admin-act-from" class="input" aria-label="Activity from date" />
+              <input type="date" id="admin-act-to" class="input" aria-label="Activity to date" />
+              <button type="button" id="btn-admin-act-reset" class="btn btn-outline">Reset</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div id="admin-act-empty" class="admin-empty-state hidden">No activity logs match the current filters.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>User</th>
+                    <th>Activity Type</th>
+                    <th>Description</th>
+                    <th>Dialects</th>
+                    <th>Status</th>
+                    <th class="num">Duration</th>
+                    <th>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-act-tbody"></tbody>
+              </table>
+            </div>
+            <div class="admin-pagination">
+              <button type="button" id="btn-admin-act-prev" class="btn btn-xs btn-outline">← Previous</button>
+              <span id="admin-act-page-info" class="muted-small">Page 1 of 1</span>
+              <button type="button" id="btn-admin-act-next" class="btn btn-xs btn-outline">Next →</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Administrator Management (OWNER only) -->
+        <section id="admin-panel-admins" class="admin-panel hidden" aria-labelledby="admin-admins-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="admin-admins-heading">Administrator Management</h2>
+              <p class="muted-small">OWNER-only controls to appoint verified users as ADMIN or revoke ADMIN privileges.</p>
+            </div>
+          </div>
+
+          <div id="admin-admins-feedback" class="auth-feedback hidden" role="status"></div>
+
+          <div class="card admin-table-card">
+            <h3>Appoint New Administrator</h3>
+            <p class="muted-small">Select an active, verified USER account to grant ADMIN access.</p>
+            <div class="admin-appoint-row">
+              <select id="admin-appoint-user-select" class="input" aria-label="Select user to appoint as administrator">
+                <option value="">Select verified user...</option>
+              </select>
+              <button type="button" id="btn-admin-appoint" class="btn btn-primary">Appoint as ADMIN</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <h3>Current Owner &amp; Administrators</h3>
+            <div id="admin-admins-empty" class="admin-empty-state hidden">No administrators found.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-admins-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Admin Detail Modal (User details / User activity / Migration / Activity detail) -->
+  <div id="admin-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-detail-title">
+    <div class="modal-card admin-detail-modal-card">
+      <div class="results-header">
+        <h3 id="admin-detail-title">Record Details</h3>
+        <button type="button" id="btn-admin-detail-close" class="btn btn-xs btn-outline">Close</button>
+      </div>
+      <div id="admin-detail-body" class="admin-detail-body"></div>
+    </div>
   </div>
 
   <!-- Workspace View (all modes after landing) -->
@@ -1147,6 +1498,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261218c"></script>
+  <script src="/static/app.js?v=20261218d"></script>
 </body>
 </html>

@@ -40,6 +40,14 @@
     pendingAuthEmail: "",
     activeAuthView: null,
     resetToken: "",
+    adminTab: "overview",
+    adminUsersPage: 1,
+    adminUsersTotalPages: 1,
+    adminMigPage: 1,
+    adminMigTotalPages: 1,
+    adminActPage: 1,
+    adminActTotalPages: 1,
+    adminFilterTimer: null,
   };
 
   function getCookieValue(name) {
@@ -288,7 +296,77 @@
     navUserDisplayName: document.getElementById("nav-user-display-name"),
     userMenuDropdown: document.getElementById("user-menu-dropdown"),
     btnNavProfile: document.getElementById("btn-nav-profile"),
+    btnNavAdmin: document.getElementById("btn-nav-admin"),
     btnNavLogout: document.getElementById("btn-nav-logout"),
+    adminView: document.getElementById("admin-view"),
+    adminRoleBadge: document.getElementById("admin-role-badge"),
+    adminSidebarUser: document.getElementById("admin-sidebar-user"),
+    adminNavOverview: document.getElementById("admin-nav-overview"),
+    adminNavUsers: document.getElementById("admin-nav-users"),
+    adminNavMigrations: document.getElementById("admin-nav-migrations"),
+    adminNavActivity: document.getElementById("admin-nav-activity"),
+    adminNavAdmins: document.getElementById("admin-nav-admins"),
+    btnAdminRefresh: document.getElementById("btn-admin-refresh"),
+    btnAdminBack: document.getElementById("btn-admin-back"),
+    adminLoading: document.getElementById("admin-loading"),
+    adminAlert: document.getElementById("admin-alert"),
+    adminPanelOverview: document.getElementById("admin-panel-overview"),
+    adminPanelUsers: document.getElementById("admin-panel-users"),
+    adminPanelMigrations: document.getElementById("admin-panel-migrations"),
+    adminPanelActivity: document.getElementById("admin-panel-activity"),
+    adminPanelAdmins: document.getElementById("admin-panel-admins"),
+    adminStatTotalUsers: document.getElementById("admin-stat-total-users"),
+    adminStatActiveUsers: document.getElementById("admin-stat-active-users"),
+    adminStatTotalMigrations: document.getElementById("admin-stat-total-migrations"),
+    adminStatSuccessMigrations: document.getElementById("admin-stat-success-migrations"),
+    adminStatPartialMigrations: document.getElementById("admin-stat-partial-migrations"),
+    adminStatFailedMigrations: document.getElementById("admin-stat-failed-migrations"),
+    adminStatTotalValidations: document.getElementById("admin-stat-total-validations"),
+    btnOverviewViewAllAct: document.getElementById("btn-overview-view-all-act"),
+    adminRecentEmpty: document.getElementById("admin-recent-empty"),
+    adminRecentTbody: document.getElementById("admin-recent-tbody"),
+    adminUserSearch: document.getElementById("admin-user-search"),
+    adminUserRoleFilter: document.getElementById("admin-user-role-filter"),
+    adminUserStatusFilter: document.getElementById("admin-user-status-filter"),
+    btnAdminUsersReset: document.getElementById("btn-admin-users-reset"),
+    adminUsersEmpty: document.getElementById("admin-users-empty"),
+    adminUsersTbody: document.getElementById("admin-users-tbody"),
+    btnAdminUsersPrev: document.getElementById("btn-admin-users-prev"),
+    adminUsersPageInfo: document.getElementById("admin-users-page-info"),
+    btnAdminUsersNext: document.getElementById("btn-admin-users-next"),
+    adminMigSearch: document.getElementById("admin-mig-search"),
+    adminMigStatus: document.getElementById("admin-mig-status"),
+    adminMigSrcType: document.getElementById("admin-mig-src-type"),
+    adminMigTgtType: document.getElementById("admin-mig-tgt-type"),
+    adminMigFrom: document.getElementById("admin-mig-from"),
+    adminMigTo: document.getElementById("admin-mig-to"),
+    btnAdminMigReset: document.getElementById("btn-admin-mig-reset"),
+    adminMigEmpty: document.getElementById("admin-mig-empty"),
+    adminMigTbody: document.getElementById("admin-mig-tbody"),
+    btnAdminMigPrev: document.getElementById("btn-admin-mig-prev"),
+    adminMigPageInfo: document.getElementById("admin-mig-page-info"),
+    btnAdminMigNext: document.getElementById("btn-admin-mig-next"),
+    adminActSearch: document.getElementById("admin-act-search"),
+    adminActUserId: document.getElementById("admin-act-user-id"),
+    adminActType: document.getElementById("admin-act-type"),
+    adminActStatus: document.getElementById("admin-act-status"),
+    adminActFrom: document.getElementById("admin-act-from"),
+    adminActTo: document.getElementById("admin-act-to"),
+    btnAdminActReset: document.getElementById("btn-admin-act-reset"),
+    adminActEmpty: document.getElementById("admin-act-empty"),
+    adminActTbody: document.getElementById("admin-act-tbody"),
+    btnAdminActPrev: document.getElementById("btn-admin-act-prev"),
+    adminActPageInfo: document.getElementById("admin-act-page-info"),
+    btnAdminActNext: document.getElementById("btn-admin-act-next"),
+    adminAdminsFeedback: document.getElementById("admin-admins-feedback"),
+    adminAppointUserSelect: document.getElementById("admin-appoint-user-select"),
+    btnAdminAppoint: document.getElementById("btn-admin-appoint"),
+    adminAdminsEmpty: document.getElementById("admin-admins-empty"),
+    adminAdminsTbody: document.getElementById("admin-admins-tbody"),
+    adminDetailModal: document.getElementById("admin-detail-modal"),
+    adminDetailTitle: document.getElementById("admin-detail-title"),
+    adminDetailBody: document.getElementById("admin-detail-body"),
+    btnAdminDetailClose: document.getElementById("btn-admin-detail-close"),
     authModeGateAlert: document.getElementById("auth-mode-gate-alert"),
     btnGateLogin: document.getElementById("btn-gate-login"),
     btnGateRegister: document.getElementById("btn-gate-register"),
@@ -653,6 +731,7 @@
     updateMode1TabsVisibility();
     syncServerMode("landing");
     if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.adminView) els.adminView.classList.add("hidden");
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
     els.landingView.classList.remove("hidden");
@@ -668,6 +747,7 @@
     }
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.adminView) els.adminView.classList.add("hidden");
     state.activeAuthView = null;
 
     const prevMode = state.mode;
@@ -2301,6 +2381,7 @@
     resetMode2Forms();
     initThemeControls();
     initAuthControls();
+    initAdminControls();
     await refreshAuthState();
     updateHeaderState();
     await handleInitialAuthRoute();
@@ -2934,11 +3015,16 @@
 
   function updateAuthNav() {
     const loggedIn = Boolean(state.authUser);
+    const isAdminOrOwner =
+      loggedIn && (state.authUser.role === "ADMIN" || state.authUser.role === "OWNER");
     if (els.authNavLoggedOut) {
       els.authNavLoggedOut.classList.toggle("hidden", loggedIn);
     }
     if (els.authNavLoggedIn) {
       els.authNavLoggedIn.classList.toggle("hidden", !loggedIn);
+    }
+    if (els.btnNavAdmin) {
+      els.btnNavAdmin.classList.toggle("hidden", !isAdminOrOwner);
     }
     if (loggedIn && els.navUserDisplayName) {
       els.navUserDisplayName.textContent = state.authUser.display_name || "Account";
@@ -2967,6 +3053,7 @@
     state.mode = null;
     state.activeAuthView = viewName;
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    if (els.adminView) els.adminView.classList.add("hidden");
     els.landingView.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
     if (els.authViewsShell) els.authViewsShell.classList.remove("hidden");
@@ -3115,6 +3202,15 @@
       } else {
         showAuthView("login");
       }
+    } else if (route === "admin") {
+      if (state.authUser && (state.authUser.role === "ADMIN" || state.authUser.role === "OWNER")) {
+        await showAdminDashboard("overview");
+      } else if (state.authUser) {
+        switchToLanding();
+        showGlobalAlert("Administrator privileges are required to view the Admin Dashboard.");
+      } else {
+        showAuthView("login");
+      }
     } else if (route === "mode1") {
       enterMode("mode1");
     } else if (route === "mode2") {
@@ -3208,6 +3304,7 @@
     }
 
     if (els.btnNavProfile) els.btnNavProfile.addEventListener("click", () => showAuthView("profile"));
+    if (els.btnNavAdmin) els.btnNavAdmin.addEventListener("click", () => showAdminDashboard("overview"));
     if (els.btnProfileBack) els.btnProfileBack.addEventListener("click", switchToLanding);
     if (els.btnGotoForgot) els.btnGotoForgot.addEventListener("click", () => showAuthView("forgot-password"));
     if (els.btnGotoRegister) els.btnGotoRegister.addEventListener("click", () => showAuthView("register"));
@@ -3496,6 +3593,756 @@
         } catch (_err) {
           setAuthFeedback(els.deleteModalFeedback, "Unable to delete account right now.", false);
         }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 6: Admin Dashboard UI (ADMIN / OWNER only)
+  // ---------------------------------------------------------------------------
+
+  function isCurrentUserOwner() {
+    return Boolean(state.authUser && state.authUser.role === "OWNER");
+  }
+
+  function isCurrentUserAdminOrOwner() {
+    return Boolean(
+      state.authUser && (state.authUser.role === "ADMIN" || state.authUser.role === "OWNER")
+    );
+  }
+
+  function setAdminLoading(loading) {
+    if (els.adminLoading) {
+      els.adminLoading.classList.toggle("hidden", !loading);
+    }
+  }
+
+  function setAdminAlert(msg) {
+    if (!els.adminAlert) return;
+    if (!msg) {
+      els.adminAlert.classList.add("hidden");
+      els.adminAlert.textContent = "";
+      return;
+    }
+    els.adminAlert.textContent = msg;
+    els.adminAlert.classList.remove("hidden");
+  }
+
+  function renderAdminStatusBadge(statusRaw) {
+    const status = String(statusRaw || "").toUpperCase();
+    let cls = "badge-partial";
+    if (["SUCCESS", "PASSED", "ACTIVE", "VERIFIED"].includes(status)) {
+      cls = "badge-correct";
+    } else if (["FAILED", "INACTIVE", "DISABLED"].includes(status)) {
+      cls = "badge-failed";
+    }
+    return `<span class="status-pill ${cls}">${escapeHtml(status)}</span>`;
+  }
+
+  function formatIsoShort(iso) {
+    if (!iso) return "—";
+    try {
+      return new Date(iso).toLocaleString();
+    } catch (_e) {
+      return String(iso);
+    }
+  }
+
+  function formatDurationMs(ms) {
+    if (ms === null || ms === undefined) return "—";
+    if (ms < 1000) return `${ms} ms`;
+    return `${(ms / 1000).toFixed(2)} s`;
+  }
+
+  function openAdminDetailModal(title, kvPairs, jsonPayload = null) {
+    if (!els.adminDetailModal || !els.adminDetailBody) return;
+    if (els.adminDetailTitle) els.adminDetailTitle.textContent = title;
+    const gridHtml = (kvPairs || [])
+      .map(
+        ([label, val]) => `
+        <div class="admin-kv-item">
+          <div class="admin-kv-label">${escapeHtml(label)}</div>
+          <div class="admin-kv-val">${escapeHtml(val === null || val === undefined || val === "" ? "—" : String(val))}</div>
+        </div>`
+      )
+      .join("");
+    const preHtml = jsonPayload
+      ? `<pre class="admin-pre">${escapeHtml(JSON.stringify(jsonPayload, null, 2))}</pre>`
+      : "";
+    els.adminDetailBody.innerHTML = `<div class="admin-kv-grid">${gridHtml}</div>${preHtml}`;
+    els.adminDetailModal.classList.remove("hidden");
+  }
+
+  async function showAdminDashboard(tab = "overview") {
+    if (!isCurrentUserAdminOrOwner()) {
+      showGlobalAlert("Administrator privileges required.");
+      return;
+    }
+    stopPolling();
+    setBusy(false);
+    state.mode = null;
+    state.activeAuthView = "admin";
+    if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    els.landingView.classList.add("hidden");
+    els.workspaceView.classList.add("hidden");
+    if (els.userMenuDropdown) {
+      els.userMenuDropdown.classList.add("hidden");
+      if (els.btnUserMenu) els.btnUserMenu.setAttribute("aria-expanded", "false");
+    }
+    if (els.adminView) els.adminView.classList.remove("hidden");
+    if (els.adminRoleBadge) els.adminRoleBadge.textContent = state.authUser.role || "ADMIN";
+    if (els.adminSidebarUser) els.adminSidebarUser.textContent = state.authUser.email || "";
+    if (els.adminNavAdmins) {
+      els.adminNavAdmins.classList.toggle("hidden", !isCurrentUserOwner());
+    }
+    updateHeaderState();
+    await switchAdminTab(tab);
+  }
+
+  async function switchAdminTab(tabName) {
+    let targetTab = tabName || "overview";
+    if (targetTab === "admins" && !isCurrentUserOwner()) {
+      targetTab = "overview";
+    }
+    state.adminTab = targetTab;
+    setAdminAlert("");
+
+    const navButtons = [
+      els.adminNavOverview,
+      els.adminNavUsers,
+      els.adminNavMigrations,
+      els.adminNavActivity,
+      els.adminNavAdmins,
+    ].filter(Boolean);
+    navButtons.forEach((btn) => {
+      const isMatch = btn.getAttribute("data-admin-tab") === targetTab;
+      btn.classList.toggle("active", isMatch);
+      if (isMatch) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+
+    const panelMap = {
+      overview: els.adminPanelOverview,
+      users: els.adminPanelUsers,
+      migrations: els.adminPanelMigrations,
+      activity: els.adminPanelActivity,
+      admins: els.adminPanelAdmins,
+    };
+    Object.entries(panelMap).forEach(([key, sec]) => {
+      if (sec) sec.classList.toggle("hidden", key !== targetTab);
+    });
+
+    if (targetTab === "overview") await loadAdminOverview();
+    else if (targetTab === "users") await loadAdminUsers();
+    else if (targetTab === "migrations") await loadAdminMigrations();
+    else if (targetTab === "activity") await loadAdminActivities();
+    else if (targetTab === "admins") await loadOwnerAdmins();
+  }
+
+  async function loadAdminOverview() {
+    setAdminLoading(true);
+    setAdminAlert("");
+    try {
+      const res = await fetch("/api/admin/overview?recent_limit=10");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load admin overview.");
+      if (els.adminStatTotalUsers) els.adminStatTotalUsers.textContent = String(data.total_users ?? 0);
+      if (els.adminStatActiveUsers) els.adminStatActiveUsers.textContent = String(data.active_users ?? 0);
+      if (els.adminStatTotalMigrations) els.adminStatTotalMigrations.textContent = String(data.total_migrations ?? 0);
+      if (els.adminStatSuccessMigrations) els.adminStatSuccessMigrations.textContent = String(data.successful_migrations ?? 0);
+      if (els.adminStatPartialMigrations) els.adminStatPartialMigrations.textContent = String(data.partial_migrations ?? 0);
+      if (els.adminStatFailedMigrations) els.adminStatFailedMigrations.textContent = String(data.failed_migrations ?? 0);
+      if (els.adminStatTotalValidations) els.adminStatTotalValidations.textContent = String(data.total_validations ?? 0);
+
+      const recent = data.recent_activities || [];
+      if (els.adminRecentEmpty) els.adminRecentEmpty.classList.toggle("hidden", recent.length > 0);
+      if (els.adminRecentTbody) {
+        els.adminRecentTbody.innerHTML = "";
+        recent.forEach((item) => {
+          const dialects = [item.source_db_type, item.target_db_type].filter(Boolean).join(" → ") || "—";
+          const userLabel = item.user_display_name || item.user_email || item.user_id || "System";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(formatIsoShort(item.created_at))}</td>
+            <td>${escapeHtml(userLabel)}</td>
+            <td><strong>${escapeHtml(item.event_type)}</strong><br/><span class="muted-small">${escapeHtml(item.action_description)}</span></td>
+            <td>${escapeHtml(dialects)}</td>
+            <td>${renderAdminStatusBadge(item.status)}</td>
+            <td class="num">${escapeHtml(formatDurationMs(item.duration_ms))}</td>
+          `;
+          els.adminRecentTbody.appendChild(tr);
+        });
+      }
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function loadAdminUsers() {
+    setAdminLoading(true);
+    setAdminAlert("");
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(state.adminUsersPage));
+      qs.set("page_size", "20");
+      if (els.adminUserSearch && els.adminUserSearch.value.trim()) {
+        qs.set("search", els.adminUserSearch.value.trim());
+      }
+      if (els.adminUserRoleFilter && els.adminUserRoleFilter.value) {
+        qs.set("role", els.adminUserRoleFilter.value);
+      }
+      if (els.adminUserStatusFilter && els.adminUserStatusFilter.value) {
+        qs.set("status", els.adminUserStatusFilter.value);
+      }
+      const res = await fetch(`/api/admin/users?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load users.");
+
+      const users = data.users || [];
+      state.adminUsersTotalPages = data.total_pages || 1;
+      if (els.adminUsersEmpty) els.adminUsersEmpty.classList.toggle("hidden", users.length > 0);
+      if (els.adminUsersPageInfo) {
+        els.adminUsersPageInfo.textContent = `Page ${data.page || 1} of ${state.adminUsersTotalPages} (${data.total ?? users.length} total)`;
+      }
+      if (els.btnAdminUsersPrev) els.btnAdminUsersPrev.disabled = (data.page || 1) <= 1;
+      if (els.btnAdminUsersNext) els.btnAdminUsersNext.disabled = (data.page || 1) >= state.adminUsersTotalPages;
+
+      if (els.adminUsersTbody) {
+        els.adminUsersTbody.innerHTML = "";
+        users.forEach((u) => {
+          const statusLabel = !u.is_active ? "INACTIVE" : (u.email_verified ? "ACTIVE" : "UNVERIFIED");
+          const canToggle =
+            state.authUser &&
+            u.id !== state.authUser.id &&
+            u.role !== "OWNER" &&
+            (u.role !== "ADMIN" || isCurrentUserOwner());
+          const toggleText = u.is_active ? "Deactivate" : "Activate";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(u.display_name)}</strong></td>
+            <td>${escapeHtml(u.email)}</td>
+            <td>${escapeHtml(formatIsoShort(u.created_at))}</td>
+            <td><span class="provenance-badge provenance-sub">${escapeHtml(u.role)}</span></td>
+            <td>${renderAdminStatusBadge(statusLabel)}</td>
+            <td>${escapeHtml(formatIsoShort(u.last_login_at))}</td>
+            <td class="num">${escapeHtml(String(u.migration_count ?? 0))}</td>
+            <td class="admin-actions-cell">
+              <button type="button" class="btn btn-xs btn-outline btn-user-view" data-id="${escapeHtml(u.id)}">View</button>
+              <button type="button" class="btn btn-xs btn-outline btn-user-act" data-id="${escapeHtml(u.id)}">Activity</button>
+              ${
+                canToggle
+                  ? `<button type="button" class="btn btn-xs ${u.is_active ? "btn-danger-outline" : "btn-outline"} btn-user-toggle" data-id="${escapeHtml(u.id)}" data-next="${!u.is_active}">${toggleText}</button>`
+                  : ""
+              }
+            </td>
+          `;
+          els.adminUsersTbody.appendChild(tr);
+        });
+
+        els.adminUsersTbody.querySelectorAll(".btn-user-view").forEach((btn) => {
+          btn.addEventListener("click", () => inspectAdminUser(btn.getAttribute("data-id")));
+        });
+        els.adminUsersTbody.querySelectorAll(".btn-user-act").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const uid = btn.getAttribute("data-id") || "";
+            if (els.adminActUserId) els.adminActUserId.value = uid;
+            state.adminActPage = 1;
+            await switchAdminTab("activity");
+          });
+        });
+        els.adminUsersTbody.querySelectorAll(".btn-user-toggle").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const uid = btn.getAttribute("data-id");
+            const nextActive = btn.getAttribute("data-next") === "true";
+            await toggleAdminUserStatus(uid, nextActive);
+          });
+        });
+      }
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function inspectAdminUser(userId) {
+    setAdminLoading(true);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Unable to fetch user details.");
+      const u = data.user;
+      openAdminDetailModal("User Details", [
+        ["Display Name", u.display_name],
+        ["Email", u.email],
+        ["Role", u.role],
+        ["Account Status", u.is_active ? "Active" : "Inactive"],
+        ["Email Verified", u.email_verified ? "Verified" : "Unverified"],
+        ["Registered", formatIsoShort(u.created_at)],
+        ["Last Login", formatIsoShort(u.last_login_at)],
+        ["Total Migrations", u.migration_count ?? 0],
+      ]);
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function toggleAdminUserStatus(userId, nextActive) {
+    const confirmed = await showConfirmModal(
+      nextActive ? "Activate User Account?" : "Deactivate User Account?",
+      nextActive
+        ? "This restores the user's ability to sign in."
+        : "This disables login and revokes all active sessions for this user.",
+      nextActive ? "Activate" : "Deactivate"
+    );
+    if (confirmed !== "ok") return;
+    setAdminLoading(true);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Unable to update user status.");
+      await loadAdminUsers();
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function loadAdminMigrations() {
+    setAdminLoading(true);
+    setAdminAlert("");
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(state.adminMigPage));
+      qs.set("page_size", "20");
+      if (els.adminMigSearch && els.adminMigSearch.value.trim()) qs.set("search", els.adminMigSearch.value.trim());
+      if (els.adminMigStatus && els.adminMigStatus.value) qs.set("status", els.adminMigStatus.value);
+      if (els.adminMigSrcType && els.adminMigSrcType.value) qs.set("source_db_type", els.adminMigSrcType.value);
+      if (els.adminMigTgtType && els.adminMigTgtType.value) qs.set("target_db_type", els.adminMigTgtType.value);
+      if (els.adminMigFrom && els.adminMigFrom.value) qs.set("date_from", els.adminMigFrom.value);
+      if (els.adminMigTo && els.adminMigTo.value) qs.set("date_to", els.adminMigTo.value);
+
+      const res = await fetch(`/api/admin/migrations?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load migration monitoring data.");
+
+      const items = data.items || [];
+      state.adminMigTotalPages = data.total_pages || 1;
+      if (els.adminMigEmpty) els.adminMigEmpty.classList.toggle("hidden", items.length > 0);
+      if (els.adminMigPageInfo) {
+        els.adminMigPageInfo.textContent = `Page ${data.page || 1} of ${state.adminMigTotalPages} (${data.total ?? items.length} total)`;
+      }
+      if (els.btnAdminMigPrev) els.btnAdminMigPrev.disabled = (data.page || 1) <= 1;
+      if (els.btnAdminMigNext) els.btnAdminMigNext.disabled = (data.page || 1) >= state.adminMigTotalPages;
+
+      if (els.adminMigTbody) {
+        els.adminMigTbody.innerHTML = "";
+        items.forEach((m) => {
+          const vs = m.validation_summary;
+          const valText = vs
+            ? `${vs.correct_tables ?? 0}/${vs.total_tables ?? 0} ok (${vs.success_pct ?? 0}%)`
+            : "—";
+          const userLabel = m.user_display_name || m.user_email || m.user_id || "Anonymous";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(formatIsoShort(m.created_at))}</td>
+            <td>${escapeHtml(userLabel)}</td>
+            <td>${escapeHtml(m.source_db_type || "—")} → ${escapeHtml(m.target_db_type || "—")}</td>
+            <td>${renderAdminStatusBadge(m.status)}</td>
+            <td class="num">${escapeHtml(m.tables_processed ?? "—")}</td>
+            <td class="num">${escapeHtml(m.rows_processed ?? "—")}</td>
+            <td class="num">${escapeHtml(formatDurationMs(m.duration_ms))}</td>
+            <td>${escapeHtml(valText)}</td>
+            <td><button type="button" class="btn btn-xs btn-outline btn-mig-inspect" data-id="${escapeHtml(m.id)}">Inspect</button></td>
+          `;
+          els.adminMigTbody.appendChild(tr);
+        });
+        els.adminMigTbody.querySelectorAll(".btn-mig-inspect").forEach((btn) => {
+          btn.addEventListener("click", () => inspectAdminMigration(btn.getAttribute("data-id")));
+        });
+      }
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function inspectAdminMigration(migId) {
+    setAdminLoading(true);
+    try {
+      const res = await fetch(`/api/admin/migrations/${encodeURIComponent(migId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Unable to fetch migration detail.");
+      const m = data.migration;
+      openAdminDetailModal(
+        "Migration Run Details (Sanitized)",
+        [
+          ["User", m.user_email || m.user_display_name || m.user_id || "Anonymous"],
+          ["Dialects", `${m.source_db_type || "—"} → ${m.target_db_type || "—"}`],
+          ["Status", m.status],
+          ["Tables Processed", m.tables_processed],
+          ["Rows Processed", m.rows_processed],
+          ["Duration", formatDurationMs(m.duration_ms)],
+          ["Started", formatIsoShort(m.started_at || m.created_at)],
+          ["Error Summary", m.error_summary || "None"],
+        ],
+        { validation_summary: m.validation_summary, details: m.details }
+      );
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function loadAdminActivities() {
+    setAdminLoading(true);
+    setAdminAlert("");
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(state.adminActPage));
+      qs.set("page_size", "20");
+      if (els.adminActSearch && els.adminActSearch.value.trim()) qs.set("search", els.adminActSearch.value.trim());
+      if (els.adminActUserId && els.adminActUserId.value.trim()) qs.set("user_id", els.adminActUserId.value.trim());
+      if (els.adminActType && els.adminActType.value) qs.set("event_type", els.adminActType.value);
+      if (els.adminActStatus && els.adminActStatus.value) qs.set("status", els.adminActStatus.value);
+      if (els.adminActFrom && els.adminActFrom.value) qs.set("date_from", els.adminActFrom.value);
+      if (els.adminActTo && els.adminActTo.value) qs.set("date_to", els.adminActTo.value);
+
+      const res = await fetch(`/api/admin/activity?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load activity logs.");
+
+      const items = data.items || [];
+      state.adminActTotalPages = data.total_pages || 1;
+      if (els.adminActEmpty) els.adminActEmpty.classList.toggle("hidden", items.length > 0);
+      if (els.adminActPageInfo) {
+        els.adminActPageInfo.textContent = `Page ${data.page || 1} of ${state.adminActTotalPages} (${data.total ?? items.length} total)`;
+      }
+      if (els.btnAdminActPrev) els.btnAdminActPrev.disabled = (data.page || 1) <= 1;
+      if (els.btnAdminActNext) els.btnAdminActNext.disabled = (data.page || 1) >= state.adminActTotalPages;
+
+      if (els.adminActTbody) {
+        els.adminActTbody.innerHTML = "";
+        items.forEach((a) => {
+          const dialects = [a.source_db_type, a.target_db_type].filter(Boolean).join(" → ") || "—";
+          const userLabel = a.user_display_name || a.user_email || a.user_id || "System";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(formatIsoShort(a.created_at))}</td>
+            <td>${escapeHtml(userLabel)}</td>
+            <td><code>${escapeHtml(a.event_type)}</code></td>
+            <td>${escapeHtml(a.action_description)}</td>
+            <td>${escapeHtml(dialects)}</td>
+            <td>${renderAdminStatusBadge(a.status)}</td>
+            <td class="num">${escapeHtml(formatDurationMs(a.duration_ms))}</td>
+            <td><button type="button" class="btn btn-xs btn-outline btn-act-inspect" data-id="${escapeHtml(a.id)}">Inspect</button></td>
+          `;
+          els.adminActTbody.appendChild(tr);
+        });
+        els.adminActTbody.querySelectorAll(".btn-act-inspect").forEach((btn) => {
+          btn.addEventListener("click", () => inspectAdminActivity(btn.getAttribute("data-id")));
+        });
+      }
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function inspectAdminActivity(activityId) {
+    setAdminLoading(true);
+    try {
+      const res = await fetch(`/api/admin/activity/${encodeURIComponent(activityId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Unable to fetch activity detail.");
+      const a = data.activity;
+      openAdminDetailModal(
+        "Activity Record Details",
+        [
+          ["Activity ID", a.id],
+          ["User", a.user_email || a.user_display_name || a.user_id || "System"],
+          ["Event Type", a.event_type],
+          ["Status", a.status],
+          ["Description", a.action_description],
+          ["Dialects", [a.source_db_type, a.target_db_type].filter(Boolean).join(" → ") || "—"],
+          ["Duration", formatDurationMs(a.duration_ms)],
+          ["Error Summary", a.error_summary || "None"],
+        ],
+        { validation_summary: a.validation_summary, details: a.details }
+      );
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  async function loadOwnerAdmins() {
+    if (!isCurrentUserOwner()) return;
+    setAdminLoading(true);
+    setAdminAlert("");
+    setAuthFeedback(els.adminAdminsFeedback, "");
+    try {
+      const [adminsRes, usersRes] = await Promise.all([
+        fetch("/api/owner/admins"),
+        fetch("/api/admin/users?role=USER&status=active&page_size=100"),
+      ]);
+      const adminsData = await adminsRes.json().catch(() => ({}));
+      if (!adminsRes.ok) throw new Error(adminsData.detail || "Failed to load administrators.");
+      const usersData = await usersRes.json().catch(() => ({}));
+
+      const admins = adminsData.admins || [];
+      if (els.adminAdminsEmpty) els.adminAdminsEmpty.classList.toggle("hidden", admins.length > 0);
+      if (els.adminAdminsTbody) {
+        els.adminAdminsTbody.innerHTML = "";
+        admins.forEach((a) => {
+          const isOwner = a.role === "OWNER";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(a.display_name)}</strong></td>
+            <td>${escapeHtml(a.email)}</td>
+            <td><span class="provenance-badge ${isOwner ? "provenance-created" : "provenance-sub"}">${escapeHtml(a.role)}</span></td>
+            <td>${renderAdminStatusBadge(a.is_active ? "ACTIVE" : "INACTIVE")}</td>
+            <td>
+              ${
+                isOwner
+                  ? '<span class="muted-small">Designated Owner</span>'
+                  : `<button type="button" class="btn btn-xs btn-danger-outline btn-remove-admin" data-id="${escapeHtml(a.id)}" data-email="${escapeHtml(a.email)}">Remove Admin</button>`
+              }
+            </td>
+          `;
+          els.adminAdminsTbody.appendChild(tr);
+        });
+        els.adminAdminsTbody.querySelectorAll(".btn-remove-admin").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const uid = btn.getAttribute("data-id");
+            const email = btn.getAttribute("data-email");
+            const c = await showConfirmModal(
+              "Remove Administrator Privileges?",
+              `Revert ${email} from ADMIN back to USER?`,
+              "Remove Admin"
+            );
+            if (c !== "ok") return;
+            const res = await fetch(`/api/owner/admins/${encodeURIComponent(uid)}`, { method: "DELETE" });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              setAuthFeedback(els.adminAdminsFeedback, d.detail || "Could not remove admin.", false);
+              return;
+            }
+            setAuthFeedback(els.adminAdminsFeedback, `Removed ADMIN role from ${email}.`, true);
+            await loadOwnerAdmins();
+          });
+        });
+      }
+
+      if (els.adminAppointUserSelect) {
+        els.adminAppointUserSelect.innerHTML = '<option value="">Select verified user...</option>';
+        (usersData.users || [])
+          .filter((u) => u.email_verified && u.role === "USER")
+          .forEach((u) => {
+            const opt = document.createElement("option");
+            opt.value = u.id;
+            opt.textContent = `${u.display_name} (${u.email})`;
+            els.adminAppointUserSelect.appendChild(opt);
+          });
+      }
+    } catch (err) {
+      setAdminAlert(err.message);
+    } finally {
+      setAdminLoading(false);
+    }
+  }
+
+  function scheduleAdminFilter(fn) {
+    if (state.adminFilterTimer) clearTimeout(state.adminFilterTimer);
+    state.adminFilterTimer = setTimeout(fn, 220);
+  }
+
+  function initAdminControls() {
+    [
+      els.adminNavOverview,
+      els.adminNavUsers,
+      els.adminNavMigrations,
+      els.adminNavActivity,
+      els.adminNavAdmins,
+    ]
+      .filter(Boolean)
+      .forEach((btn) => {
+        btn.addEventListener("click", () => switchAdminTab(btn.getAttribute("data-admin-tab")));
+      });
+
+    if (els.btnAdminBack) els.btnAdminBack.addEventListener("click", switchToLanding);
+    if (els.btnAdminRefresh) els.btnAdminRefresh.addEventListener("click", () => switchAdminTab(state.adminTab));
+    if (els.btnOverviewViewAllAct) els.btnOverviewViewAllAct.addEventListener("click", () => switchAdminTab("activity"));
+    if (els.btnAdminDetailClose && els.adminDetailModal) {
+      els.btnAdminDetailClose.addEventListener("click", () => els.adminDetailModal.classList.add("hidden"));
+    }
+
+    // Users filters & pagination
+    if (els.adminUserSearch) {
+      els.adminUserSearch.addEventListener("input", () => {
+        state.adminUsersPage = 1;
+        scheduleAdminFilter(loadAdminUsers);
+      });
+    }
+    [els.adminUserRoleFilter, els.adminUserStatusFilter].filter(Boolean).forEach((el) => {
+      el.addEventListener("change", () => {
+        state.adminUsersPage = 1;
+        loadAdminUsers();
+      });
+    });
+    if (els.btnAdminUsersReset) {
+      els.btnAdminUsersReset.addEventListener("click", () => {
+        if (els.adminUserSearch) els.adminUserSearch.value = "";
+        if (els.adminUserRoleFilter) els.adminUserRoleFilter.value = "";
+        if (els.adminUserStatusFilter) els.adminUserStatusFilter.value = "";
+        state.adminUsersPage = 1;
+        loadAdminUsers();
+      });
+    }
+    if (els.btnAdminUsersPrev) {
+      els.btnAdminUsersPrev.addEventListener("click", () => {
+        if (state.adminUsersPage > 1) {
+          state.adminUsersPage -= 1;
+          loadAdminUsers();
+        }
+      });
+    }
+    if (els.btnAdminUsersNext) {
+      els.btnAdminUsersNext.addEventListener("click", () => {
+        if (state.adminUsersPage < state.adminUsersTotalPages) {
+          state.adminUsersPage += 1;
+          loadAdminUsers();
+        }
+      });
+    }
+
+    // Migrations filters & pagination
+    if (els.adminMigSearch) {
+      els.adminMigSearch.addEventListener("input", () => {
+        state.adminMigPage = 1;
+        scheduleAdminFilter(loadAdminMigrations);
+      });
+    }
+    [els.adminMigStatus, els.adminMigSrcType, els.adminMigTgtType, els.adminMigFrom, els.adminMigTo]
+      .filter(Boolean)
+      .forEach((el) => {
+        el.addEventListener("change", () => {
+          state.adminMigPage = 1;
+          loadAdminMigrations();
+        });
+      });
+    if (els.btnAdminMigReset) {
+      els.btnAdminMigReset.addEventListener("click", () => {
+        if (els.adminMigSearch) els.adminMigSearch.value = "";
+        if (els.adminMigStatus) els.adminMigStatus.value = "";
+        if (els.adminMigSrcType) els.adminMigSrcType.value = "";
+        if (els.adminMigTgtType) els.adminMigTgtType.value = "";
+        if (els.adminMigFrom) els.adminMigFrom.value = "";
+        if (els.adminMigTo) els.adminMigTo.value = "";
+        state.adminMigPage = 1;
+        loadAdminMigrations();
+      });
+    }
+    if (els.btnAdminMigPrev) {
+      els.btnAdminMigPrev.addEventListener("click", () => {
+        if (state.adminMigPage > 1) {
+          state.adminMigPage -= 1;
+          loadAdminMigrations();
+        }
+      });
+    }
+    if (els.btnAdminMigNext) {
+      els.btnAdminMigNext.addEventListener("click", () => {
+        if (state.adminMigPage < state.adminMigTotalPages) {
+          state.adminMigPage += 1;
+          loadAdminMigrations();
+        }
+      });
+    }
+
+    // Activity filters & pagination
+    if (els.adminActSearch) {
+      els.adminActSearch.addEventListener("input", () => {
+        state.adminActPage = 1;
+        scheduleAdminFilter(loadAdminActivities);
+      });
+    }
+    if (els.adminActUserId) {
+      els.adminActUserId.addEventListener("input", () => {
+        state.adminActPage = 1;
+        scheduleAdminFilter(loadAdminActivities);
+      });
+    }
+    [els.adminActType, els.adminActStatus, els.adminActFrom, els.adminActTo]
+      .filter(Boolean)
+      .forEach((el) => {
+        el.addEventListener("change", () => {
+          state.adminActPage = 1;
+          loadAdminActivities();
+        });
+      });
+    if (els.btnAdminActReset) {
+      els.btnAdminActReset.addEventListener("click", () => {
+        if (els.adminActSearch) els.adminActSearch.value = "";
+        if (els.adminActUserId) els.adminActUserId.value = "";
+        if (els.adminActType) els.adminActType.value = "";
+        if (els.adminActStatus) els.adminActStatus.value = "";
+        if (els.adminActFrom) els.adminActFrom.value = "";
+        if (els.adminActTo) els.adminActTo.value = "";
+        state.adminActPage = 1;
+        loadAdminActivities();
+      });
+    }
+    if (els.btnAdminActPrev) {
+      els.btnAdminActPrev.addEventListener("click", () => {
+        if (state.adminActPage > 1) {
+          state.adminActPage -= 1;
+          loadAdminActivities();
+        }
+      });
+    }
+    if (els.btnAdminActNext) {
+      els.btnAdminActNext.addEventListener("click", () => {
+        if (state.adminActPage < state.adminActTotalPages) {
+          state.adminActPage += 1;
+          loadAdminActivities();
+        }
+      });
+    }
+
+    // OWNER Appoint Admin
+    if (els.btnAdminAppoint) {
+      els.btnAdminAppoint.addEventListener("click", async () => {
+        const uid = els.adminAppointUserSelect ? els.adminAppointUserSelect.value : "";
+        if (!uid) {
+          setAuthFeedback(els.adminAdminsFeedback, "Select a verified user first.", false);
+          return;
+        }
+        const res = await fetch(`/api/owner/admins/${encodeURIComponent(uid)}`, { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setAuthFeedback(els.adminAdminsFeedback, data.detail || "Could not appoint administrator.", false);
+          return;
+        }
+        setAuthFeedback(els.adminAdminsFeedback, `Appointed ${data.user.email} as ADMIN.`, true);
+        await loadOwnerAdmins();
       });
     }
   }
