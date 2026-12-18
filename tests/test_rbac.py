@@ -31,7 +31,8 @@ from auth.service import register_user
 from platform_db.config import PlatformSettings, normalize_database_url, reload_settings
 from platform_db.database import dispose_all_engines, rollback_migrations, run_migrations
 from platform_db.models import MigrationHistory, User, UserSession
-from web.main import STATE, app
+from web.main import app
+from web.tenant_state import TENANT_MANAGER
 
 DEFAULT_DOCKER_PLATFORM_DB_URL = (
     "postgresql+psycopg2://platform_migrator:platform_pass@localhost:5433/platform_db"
@@ -421,13 +422,14 @@ def test_cross_user_migration_job_isolation_and_unauthenticated_page_guards(monk
     user_a = _make_user(email="a@example.com", display_name="User A", role=ROLE_USER)
     user_b = _make_user(email="b@example.com", display_name="User B", role=ROLE_USER)
     job_id = str(uuid.uuid4())
-    with STATE.lock:
-        STATE.jobs[job_id] = {
+    TENANT_MANAGER.register_job(
+        {
             "job_id": job_id,
             "owner_user_id": str(user_a.id),
             "status": "completed",
             "is_demo": False,
         }
+    )
 
     try:
         from web import main as web_main_mod
@@ -460,8 +462,7 @@ def test_cross_user_migration_job_isolation_and_unauthenticated_page_guards(monk
             assert_owns_resource(user_b, user_a.id)
         assert exc_info.value.status_code == 403
     finally:
-        with STATE.lock:
-            STATE.jobs.pop(job_id, None)
+        TENANT_MANAGER.delete_job_for_tests(job_id)
 
 
 # ---------------------------------------------------------------------------

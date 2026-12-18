@@ -16,32 +16,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from adapters import get_adapter  # noqa: E402
 from adapters.base import ConnectionConfig  # noqa: E402
 from seed_data import seed_database  # noqa: E402
-from web.main import STATE, app  # noqa: E402
+from web.main import app  # noqa: E402
+from web.tenant_state import TENANT_MANAGER  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    with STATE.lock:
-        STATE.jobs.clear()
-        STATE.migration_results.clear()
-        STATE.validation_results.clear()
-        STATE.generated_at = None
-        STATE.last_source = None
-        STATE.last_target = None
-        STATE.is_demo = False
-        STATE.run_mode = None
-        STATE.run_id = None
-        STATE.extra_target_tables.clear()
-        STATE.created_demo_databases.clear()
-        STATE.server_fingerprints.clear()
-        STATE.target_database_name = None
-        STATE.database_created = False
-        STATE.same_server = False
-        STATE.created_by_app = False
-        STATE.current_mode = "mode1"
+    monkeypatch.setenv("DEMO_WORKSPACES_ROOT", str((tmp_path / "demo_workspaces").resolve()))
+    TENANT_MANAGER.reset_all_for_tests()
+    yield
+    TENANT_MANAGER.reset_all_for_tests()
 
 
 def test_static_assets_and_defaults() -> None:
@@ -167,13 +155,18 @@ def test_migrate_validate_retry_results_and_csv(tmp_path: Path) -> None:
     assert val_resp.status_code == 200
     assert val_resp.json()["summary"]["total_tables"] == 9
 
-    # 5. Simulate a failed table in migration_results.json and test retry-failed
-    results_file = tmp_path / "migration_results.json"
-    saved = json.loads(results_file.read_text(encoding="utf-8"))
-    for entry in saved["results"]:
-        if entry["table_name"] == "departments":
-            entry["status"] = "FAILED"
-    results_file.write_text(json.dumps(saved), encoding="utf-8")
+    # 5. Simulate a missing/failed target table via Validate only and test tenant-isolated retry-failed
+    with get_adapter(ConnectionConfig(db_type="sqlite", database=str(tgt_db))) as tgt_adapter:
+        with tgt_adapter._ensure_engine().begin() as conn:  # type: ignore[attr-defined]
+            from sqlalchemy import text as sql_text
+
+            conn.execute(sql_text('DROP TABLE IF EXISTS "empty_audit_log"'))
+    reval_resp = client.post(
+        "/api/validate",
+        json={"source": source_cfg, "target": target_cfg},
+    )
+    assert reval_resp.status_code == 200
+    assert reval_resp.json()["summary"]["failed"] == 2
 
     retry_resp = client.post(
         "/api/retry-failed",
@@ -251,10 +244,17 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
 
     assert progress["status"] == "completed"
     assert progress["demo_step"] == "done"
-    assert (tmp_path / "demo_data" / "demo_source.db").exists()
-    assert (tmp_path / "demo_data" / "demo_target.db").exists()
 
     results = client.get("/api/results").json()
+    mc = results["manual_check"]
+    assert mc is not None
+    demo_src_path = Path(mc["source"]["resolved_path"])
+    demo_tgt_path = Path(mc["target"]["resolved_path"])
+    assert demo_src_path.exists()
+    assert demo_tgt_path.exists()
+    assert demo_src_path.is_relative_to((tmp_path / "demo_workspaces").resolve())
+    assert demo_src_path.parent == demo_tgt_path.parent
+
     assert results["has_results"] is True
     assert results["is_demo"] is True
     assert results["demo_metrics"]["size"] == "small"
@@ -278,10 +278,8 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
     )
 
     # Check it manually panel metadata and SQL exports
-    mc = results["manual_check"]
-    assert mc is not None
-    assert "demo_data" in mc["source"]["resolved_path"]
-    assert "demo_data" in mc["target"]["resolved_path"]
+    assert "demo_source.db" in mc["source"]["resolved_path"]
+    assert "demo_target.db" in mc["target"]["resolved_path"]
     assert "SELECT COUNT(*)" in mc["source_sql"]
     assert "SELECT * FROM" in mc["target_sql"]
 
@@ -294,18 +292,16 @@ def test_mode3_demo_end_to_end_and_reset(tmp_path: Path) -> None:
     assert "CREATE TABLE" in sample_sql.text
     assert "INSERT INTO" in sample_sql.text
 
-    # Reset demo deletes demo_data/ SQLite files and clears results
-    src_file = tmp_path / "demo_data" / "demo_source.db"
-    tgt_file = tmp_path / "demo_data" / "demo_target.db"
-    assert src_file.exists() and tgt_file.exists()
+    # Reset demo deletes the isolated session demo SQLite files and clears results
+    assert demo_src_path.exists() and demo_tgt_path.exists()
 
     reset_resp = client.post("/api/demo/reset")
     assert reset_resp.status_code == 200
     reset_body = reset_resp.json()
     assert reset_body["ok"] is True
     assert reset_body["cleared"] is True
-    assert not src_file.exists()
-    assert not tgt_file.exists()
+    assert not demo_src_path.exists()
+    assert not demo_tgt_path.exists()
 
     cleared_results = client.get("/api/results").json()
     assert cleared_results["has_results"] is False
@@ -1176,13 +1172,12 @@ def test_demo_size_presets_break_data_validate_only_and_no_history(tmp_path: Pat
         time.sleep(0.05)
     assert p["status"] == "completed"
 
-    demo_src = tmp_path / "demo_data" / "demo_source.db"
-    demo_tgt = tmp_path / "demo_data" / "demo_target.db"
-    src_sha_before = hashlib.sha256(demo_src.read_bytes()).hexdigest()
-    tgt_sha_before = hashlib.sha256(demo_tgt.read_bytes()).hexdigest()
-
     before_res = client.get("/api/results").json()
     before_correct = before_res["summary"]["transferred_correctly"]
+    demo_src = Path(before_res["manual_check"]["source"]["resolved_path"])
+    demo_tgt = Path(before_res["manual_check"]["target"]["resolved_path"])
+    src_sha_before = hashlib.sha256(demo_src.read_bytes()).hexdigest()
+    tgt_sha_before = hashlib.sha256(demo_tgt.read_bytes()).hexdigest()
 
     # 3. "Break the data" modifies ONLY demo_data/demo_target.db
     brk = client.post("/api/demo/break")

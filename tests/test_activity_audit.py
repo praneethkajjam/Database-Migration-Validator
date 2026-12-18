@@ -450,10 +450,19 @@ def test_connection_migration_and_validation_endpoints_emit_activities(tmp_path,
 
     # 5. Failed migration logs FAILED with sanitized secrets
     captured.clear()
+    real_get_adapter = web_main_mod.get_adapter
+
+    def _failing_mysql_adapter(cfg, *args, **kwargs):
+        if cfg.db_type == "mysql":
+            raise RuntimeError(f"Access denied for {cfg.password}")
+        return real_get_adapter(cfg, *args, **kwargs)
+
+    monkeypatch.setattr(web_main_mod, "get_adapter", _failing_mysql_adapter)
+    monkeypatch.setattr(web_main_mod, "fetch_server_fingerprint", lambda *_a, **_kw: None)
     bad_mig = client.post(
         "/api/migrate",
         json={
-            "source": {"db_type": "mysql", "host": "bad.local", "user": "u", "password": "MySecretPassword!1", "database": "d"},
+            "source": {"db_type": "mysql", "host": "93.184.216.34", "port": 3306, "user": "u", "password": "MySecretPassword!1", "database": "d"},
             "target": {"db_type": "sqlite", "database": str(tgt_db)},
             "app_mode": "mode1",
         },
