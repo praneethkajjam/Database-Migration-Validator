@@ -52,10 +52,12 @@ class PlatformSettings(BaseSettings):
         validation_alias="SESSION_LIFETIME_HOURS",
     )
 
-    # Email service placeholders (configured in Phase 3)
+    # Email service configuration (HTTPS API or local-only console)
     email_provider: str = Field(default="", validation_alias="EMAIL_PROVIDER")
     email_api_key: str | None = Field(default=None, validation_alias="EMAIL_API_KEY", repr=False)
     email_from: str = Field(default="", validation_alias="EMAIL_FROM")
+    app_base_url: str = Field(default="http://localhost:8000", validation_alias="APP_BASE_URL")
+    auth_required_override: bool | None = Field(default=None, validation_alias="AUTH_REQUIRED")
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -94,6 +96,37 @@ class PlatformSettings(BaseSettings):
             return ""
         return str(value).strip()
 
+    @field_validator("app_base_url", mode="before")
+    @classmethod
+    def _normalize_base_url(cls, value: Any) -> str:
+        if value is None:
+            return "http://localhost:8000"
+        cleaned = str(value).strip().rstrip("/")
+        return cleaned or "http://localhost:8000"
+
+    @field_validator("auth_required_override", mode="before")
+    @classmethod
+    def _parse_optional_bool(cls, value: Any) -> bool | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return value
+        cleaned = str(value).strip().lower()
+        if cleaned == "":
+            return None
+        if cleaned in {"1", "true", "yes", "on"}:
+            return True
+        if cleaned in {"0", "false", "no", "off"}:
+            return False
+        raise ValueError(f"Invalid boolean for AUTH_REQUIRED: {value!r}")
+
+    @property
+    def auth_required(self) -> bool:
+        """Return whether authentication is required for Mode 1 and Mode 2."""
+        if self.auth_required_override is not None:
+            return self.auth_required_override
+        return self.app_env in ("staging", "production")
+
     @property
     def has_platform_db(self) -> bool:
         """Return True when a platform DATABASE_URL is configured."""
@@ -112,11 +145,23 @@ def reload_settings() -> PlatformSettings:
     return get_settings()
 
 
+def validate_startup_configuration(settings: PlatformSettings | None = None) -> None:
+    """Refuse startup with a clear error when AUTH_REQUIRED is enabled without DATABASE_URL."""
+    cfg = settings or get_settings()
+    if cfg.auth_required and not cfg.has_platform_db:
+        raise RuntimeError(
+            "AUTH_REQUIRED is true, but DATABASE_URL is not configured. "
+            "Set DATABASE_URL to a PostgreSQL database (or set AUTH_REQUIRED=false for local development)."
+        )
+
+
 def safe_startup_summary(settings: PlatformSettings | None = None) -> dict[str, Any]:
     """Return non-sensitive startup metadata suitable for INFO logs (never exposes secrets)."""
     cfg = settings or get_settings()
     return {
         "app_env": cfg.app_env,
+        "app_base_url": cfg.app_base_url,
+        "auth_required": cfg.auth_required,
         "platform_db": "configured (masked)" if cfg.has_platform_db else "not configured",
         "secret_key": "set (masked)" if cfg.secret_key else "not set",
         "owner_email_configured": bool(cfg.owner_email),
