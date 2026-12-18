@@ -11,11 +11,11 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 
 ## Phases
 
-1. **Phase 1 — Git setup & baseline**
-   Create `multiuser-platform` from `main`, verify clean baseline `pytest -v`, audit existing Render deployment configuration, and add `docs/ROADMAP.md`.
+1. **[Done] Phase 1 — Git setup & baseline**
+   Created `multiuser-platform` from `main`, verified clean baseline `pytest -v`, audited Render deployment configuration, and added `docs/ROADMAP.md`.
 
-2. **Phase 2 — PostgreSQL database & environment configuration**
-   Set up PostgreSQL schema on Render (`users`, `sessions`, `migration_history`, `activity_logs`, `audit_log`) and environment variable configuration.
+2. **[Done] Phase 2 — PostgreSQL platform database & environment configuration**
+   Added `pydantic-settings` config (`platform_db/config.py`) with URL normalization and secret masking, local `platform_db` PostgreSQL 16 Docker service (port `5433`), SQLAlchemy 2.x schema (`platform_db/models.py`) + initial Alembic migration (`20261218_0001`), optional connection pooling (`platform_db/database.py`), `GET /health`, tests, `docs/DATABASE.md`, and `docs/DECISIONS.md`.
 
 3. **Phase 3 — Authentication**
    Implement registration, email verification via an email service, login/logout, password hashing, session management, forgot/reset password, default `USER` role, profile editing (display name, email with re-verification, password change requiring current password), and self-service account deletion.

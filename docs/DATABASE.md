@@ -1,0 +1,31 @@
+# Platform Database Schema (`platform_db`)
+
+The platform PostgreSQL database stores multi-user platform metadata (accounts, sessions, tokens, sanitized migration history, activity logs, and administrative audit logs). It is completely separate from the source and target databases that users migrate.
+
+When `DATABASE_URL` is unset, the platform database is disabled and existing Demo, Mode 1, and Mode 2 features continue working without PostgreSQL.
+
+## Connection & Migrations
+
+- Local Docker container: `platform_db` in `docker-compose.yml` (PostgreSQL 16, port `5433`, named volume `platform_db_data`).
+- Example connection string: `postgresql+psycopg2://platform_migrator:platform_pass@localhost:5433/platform_db`.
+- `postgres://` and `postgresql://` prefixes are normalized automatically to `postgresql+psycopg2://`.
+- Apply migrations manually from `db_migrator/`:
+  - `python -m alembic upgrade head` (or `python -m platform_db.database upgrade`)
+  - Roll back: `python -m alembic downgrade base`
+
+## Tables
+
+| Table | Purpose | Key Columns & Constraints |
+|---|---|---|
+| `users` | Registered user accounts | `id` (UUID PK), `email` (unique lowercase, `ck_users_email_lowercase`), `display_name`, `password_hash`, `role` (`USER` / `ADMIN` / `OWNER`, default `USER`), `email_verified_at`, `is_active`, `last_login_at`, `deleted_at`, `created_at`, `updated_at` |
+| `sessions` | Active authenticated sessions | `id` (UUID PK), `user_id` (FK `users.id` cascade), `token_hash` (unique), `created_at`, `expires_at`, `last_seen_at`, `revoked_at`, `user_agent` |
+| `auth_tokens` | Single-use auth verification & reset tokens | `id` (UUID PK), `user_id` (FK `users.id` cascade), `purpose` (`EMAIL_VERIFY` / `PASSWORD_RESET` / `EMAIL_CHANGE`), `token_hash` (unique), `new_email`, `expires_at`, `used_at`, `created_at` |
+| `migration_history` | Per-user Mode 1 / Mode 2 run history | `id` (UUID PK), `user_id` (FK `users.id` cascade), `run_type`, `mode`, `source_db_type`, `target_db_type`, `source_db_name`, `target_db_name`, `same_server`, `status`, table/row counters, `started_at`, `finished_at`, `duration_ms`, `table_results` (sanitized `JSONB`) |
+| `activity_logs` | Non-admin user & system events | `id` (UUID PK), `user_id` (FK `users.id` set null, nullable), `event_type`, `status`, `details` (sanitized `JSONB`), `ip_hash`, `created_at` |
+| `audit_log` | Append-only administrative & security log | `id` (UUID PK), `actor_user_id` (FK `users.id` restrict), `action`, `target_user_id` (FK `users.id` set null, nullable), `details` (sanitized `JSONB`), `created_at` |
+
+## Privacy & Security Guarantees
+
+- External database passwords, usernames, hostnames, ports, full connection strings, and customer row data are **never** stored in any column or `JSONB` payload.
+- Session tokens and verification/reset tokens are stored only as hashes (`token_hash`).
+- `audit_log` is append-only (updates and deletes are blocked).
