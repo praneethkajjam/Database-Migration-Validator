@@ -186,6 +186,24 @@ def user_public_dict(user: User) -> dict[str, Any]:
     }
 
 
+_ACTIVITY_DESCRIPTIONS: dict[str, str] = {
+    "AUTH_REGISTER": "User registered account",
+    "AUTH_REGISTER_DUPLICATE": "Duplicate registration attempt ignored",
+    "AUTH_VERIFY_EMAIL": "User verified email address",
+    "AUTH_RESEND_VERIFICATION": "Verification email resent",
+    "AUTH_LOGIN": "User login attempt",
+    "AUTH_LOGOUT": "User logged out",
+    "AUTH_LOGOUT_ALL": "User logged out from all sessions",
+    "AUTH_PASSWORD_RESET_REQUESTED": "Password reset requested",
+    "AUTH_PASSWORD_RESET_COMPLETED": "Password reset completed",
+    "PROFILE_DISPLAY_NAME_UPDATED": "Updated profile display name",
+    "PROFILE_EMAIL_CHANGE_REQUESTED": "Requested profile email change",
+    "PROFILE_EMAIL_CHANGE_COMPLETED": "Completed profile email change",
+    "PROFILE_PASSWORD_CHANGED": "Changed account password",
+    "ACCOUNT_DELETED": "Deleted and anonymized account",
+}
+
+
 def record_activity(
     db: Session,
     *,
@@ -196,16 +214,24 @@ def record_activity(
     ip_address: str | None = None,
     settings: PlatformSettings | None = None,
 ) -> None:
-    """Append a sanitized event record into ``activity_logs`` (never logs passwords or tokens)."""
-    cfg = settings or get_settings()
-    entry = ActivityLog(
+    """Append a sanitized event record into ``activity_logs`` via the centralized logger."""
+    from audit.service import log_activity
+
+    now = utcnow()
+    desc = _ACTIVITY_DESCRIPTIONS.get(event_type, event_type.replace("_", " ").title())
+    log_activity(
+        db,
         user_id=user_id,
         event_type=event_type,
+        action_description=desc,
         status=status,
-        details=dict(details or {}),
-        ip_hash=hash_ip(ip_address, cfg.secret_key) if ip_address else None,
+        started_at=now,
+        completed_at=now,
+        duration_ms=0,
+        details=details,
+        ip_address=ip_address,
+        settings=settings,
     )
-    db.add(entry)
 
 
 def _rate_limit_auth_action(

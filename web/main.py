@@ -69,6 +69,8 @@ from platform_db.config import (  # noqa: E402
     validate_startup_configuration,
 )
 from platform_db.database import check_platform_db_health, get_session_factory  # noqa: E402
+from audit.router import router as activity_router  # noqa: E402
+from audit.service import log_activity  # noqa: E402
 from auth.admin_router import router as admin_router  # noqa: E402
 from auth.rbac import ROLE_ADMIN, ROLE_OWNER, assert_owns_resource, sync_owner_role  # noqa: E402
 from auth.router import router as auth_router  # noqa: E402
@@ -77,6 +79,7 @@ from auth.service import (  # noqa: E402
     SESSION_COOKIE_NAME,
     AuthError,
     ensure_csrf_token_for_request,
+    extract_client_ip,
     resolve_session_and_user,
     validate_csrf_for_request,
 )
@@ -150,6 +153,7 @@ app = FastAPI(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(activity_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -681,9 +685,31 @@ def _run_migration_job(
     same_server: bool = False,
     effective_mode: str = "mode1",
     started_at: str | None = None,
+    owner_user_id: str | None = None,
+    client_ip: str | None = None,
 ) -> None:
-    run_started_iso = started_at or datetime.now(timezone.utc).isoformat()
+    run_started_dt = datetime.now(timezone.utc)
+    run_started_iso = started_at or run_started_dt.isoformat()
     run_start_mono = time.perf_counter()
+    job_secrets = (source_cfg.password, target_cfg.password, source_cfg.user, target_cfg.user)
+
+    if effective_mode != "mode3":
+        log_activity(
+            user_id=owner_user_id,
+            event_type="MIGRATION_STARTED",
+            action_description=(
+                f"Started {'retry ' if retry_failed_only else ''}migration "
+                f"({source_cfg.db_type} -> {target_cfg.db_type})"
+            ),
+            status="STARTED",
+            source_db_type=source_cfg.db_type,
+            target_db_type=target_cfg.db_type,
+            started_at=run_started_dt,
+            tables_processed=len(selected_tables) if selected_tables else None,
+            details={"mode": effective_mode, "retry_failed_only": bool(retry_failed_only)},
+            ip_address=client_ip,
+            explicit_secrets=job_secrets,
+        )
 
     def _on_progress(done: int, total: int, tbl: str, state: str) -> None:
         pct = int((done / max(total, 1)) * 75) if total > 0 else 0
@@ -755,8 +781,10 @@ def _run_migration_job(
             val_results = _normalize_validation_results(validator.validate_all(val_tables))
             extra_tables = _compute_extra_target_tables(src, tgt)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        completed_dt = datetime.now(timezone.utc)
+        now_iso = completed_dt.isoformat()
         duration_sec = round(max(time.perf_counter() - run_start_mono, 0.0), 3)
+        duration_ms = int(round(duration_sec * 1000))
         with STATE.lock:
             if retry_failed_only and STATE.validation_results:
                 merged_mig = _merge_by_table(STATE.migration_results, mig_results)
@@ -783,6 +811,76 @@ def _run_migration_job(
             STATE.same_server = bool(same_server)
             history_created_flag = STATE.created_by_app
             history_tgt_name = STATE.target_database_name
+
+        if effective_mode != "mode3":
+            total_t = len(merged_val)
+            correct_t = sum(1 for r in merged_val if r.status == STATUS_CORRECT)
+            partial_t = sum(1 for r in merged_val if r.status == STATUS_PARTIAL)
+            failed_t = sum(1 for r in merged_val if r.status == STATUS_FAILED)
+            rows_proc = (
+                sum(int(getattr(r, "rows_written", 0) or 0) for r in merged_mig)
+                if merged_mig
+                else sum(int(getattr(r, "source_row_count", 0) or 0) for r in merged_val)
+            )
+            success_pct = round((correct_t / total_t) * 100, 1) if total_t else 0.0
+            val_summary = {
+                "total_tables": total_t,
+                "correct_tables": correct_t,
+                "partial_tables": partial_t,
+                "failed_tables": failed_t,
+                "success_pct": success_pct,
+                "extra_target_tables_count": len(extra_tables),
+                "rows_processed": rows_proc,
+            }
+            val_status = "PASSED" if (partial_t == 0 and failed_t == 0) else "MISMATCHES"
+            mig_status = (
+                "SUCCESS"
+                if (partial_t == 0 and failed_t == 0)
+                else ("FAILED" if (correct_t == 0 and partial_t == 0 and failed_t > 0) else "PARTIAL")
+            )
+            err_parts = [
+                f"{r.table_name}: {r.error_notes}"
+                for r in merged_val
+                if r.status != STATUS_CORRECT and getattr(r, "error_notes", "")
+            ]
+            combined_err = "; ".join(err_parts) if err_parts else None
+
+            log_activity(
+                user_id=owner_user_id,
+                event_type="VALIDATION_COMPLETED",
+                action_description=f"Post-migration validation ({source_cfg.db_type} -> {target_cfg.db_type})",
+                status=val_status,
+                source_db_type=source_cfg.db_type,
+                target_db_type=target_cfg.db_type,
+                started_at=run_started_dt,
+                completed_at=completed_dt,
+                duration_ms=duration_ms,
+                tables_processed=total_t,
+                rows_processed=rows_proc,
+                validation_summary=val_summary,
+                error_summary=combined_err,
+                details={"mode": effective_mode},
+                ip_address=client_ip,
+                explicit_secrets=job_secrets,
+            )
+            log_activity(
+                user_id=owner_user_id,
+                event_type="MIGRATION_COMPLETED",
+                action_description=f"Completed migration ({source_cfg.db_type} -> {target_cfg.db_type})",
+                status=mig_status,
+                source_db_type=source_cfg.db_type,
+                target_db_type=target_cfg.db_type,
+                started_at=run_started_dt,
+                completed_at=completed_dt,
+                duration_ms=duration_ms,
+                tables_processed=total_t,
+                rows_processed=rows_proc,
+                validation_summary=val_summary,
+                error_summary=combined_err,
+                details={"mode": effective_mode, "retry_failed_only": bool(retry_failed_only)},
+                ip_address=client_ip,
+                explicit_secrets=job_secrets,
+            )
 
         if effective_mode == "mode1":
             _record_history_run(
@@ -811,15 +909,35 @@ def _run_migration_job(
             finished_at=now_iso,
         )
     except Exception as exc:
+        failed_dt = datetime.now(timezone.utc)
+        duration_ms = int(round(max(time.perf_counter() - run_start_mono, 0.0) * 1000))
         safe_err = _sanitize_secret(str(exc), source_cfg.password, target_cfg.password)
         logger.error("Migration job %s failed: %s", job_id, safe_err)
+        if effective_mode != "mode3":
+            log_activity(
+                user_id=owner_user_id,
+                event_type="MIGRATION_COMPLETED",
+                action_description=f"Migration failed ({source_cfg.db_type} -> {target_cfg.db_type})",
+                status="FAILED",
+                source_db_type=source_cfg.db_type,
+                target_db_type=target_cfg.db_type,
+                started_at=run_started_dt,
+                completed_at=failed_dt,
+                duration_ms=duration_ms,
+                tables_processed=len(selected_tables) if selected_tables else 0,
+                rows_processed=0,
+                error_summary=str(exc),
+                details={"mode": effective_mode, "retry_failed_only": bool(retry_failed_only)},
+                ip_address=client_ip,
+                explicit_secrets=job_secrets,
+            )
         _update_job(
             job_id,
             status="failed",
             current_state="ERROR",
             error=safe_err,
             message=f"Migration failed: {safe_err}",
-            finished_at=datetime.now(timezone.utc).isoformat(),
+            finished_at=failed_dt.isoformat(),
         )
 
 
@@ -828,6 +946,7 @@ def _start_migration_job(
     retry_failed_only: bool,
     background_tasks: BackgroundTasks,
     owner_user_id: str | None = None,
+    client_ip: str | None = None,
 ) -> dict[str, Any]:
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
 
@@ -936,6 +1055,8 @@ def _start_migration_job(
         same_server,
         effective_mode,
         started_at_iso,
+        owner_user_id,
+        client_ip,
     )
     return {
         "job_id": job_id,
@@ -1220,10 +1341,44 @@ def get_target_plan(req: TargetPlanRequest) -> dict[str, Any]:
 
 
 @app.post("/api/test-connection")
-def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
+def test_connection(payload: ConnectionPayload, request: Request) -> dict[str, Any]:
     """Test a source or target database connection and list tables if reachable."""
     cfg = payload.to_connection_config()
+    _, current_user = resolve_session_and_user(request, slide_expiry=False)
+    conn_user_id = current_user.id if current_user is not None else None
+    client_ip = extract_client_ip(request)
+    conn_started = datetime.now(timezone.utc)
+    conn_mono = time.perf_counter()
+    conn_role = (payload.role or "source").strip().lower()
+    conn_event = (
+        "DB_CONNECT_TARGET"
+        if conn_role == "target"
+        else ("DB_CONNECT_SERVER" if conn_role == "server" else "DB_CONNECT_SOURCE")
+    )
+
+    def _record_conn(ok_flag: bool, err_text: str | None = None) -> None:
+        finished = datetime.now(timezone.utc)
+        dur_ms = int(round(max(time.perf_counter() - conn_mono, 0.0) * 1000))
+        src_dialect = cfg.db_type if conn_role != "target" else None
+        tgt_dialect = cfg.db_type if conn_role == "target" else None
+        log_activity(
+            user_id=conn_user_id,
+            event_type=conn_event,
+            action_description=f"Tested {conn_role} connection ({cfg.db_type or 'unspecified'})",
+            status="SUCCESS" if ok_flag else "FAILED",
+            source_db_type=src_dialect,
+            target_db_type=tgt_dialect,
+            started_at=conn_started,
+            completed_at=finished,
+            duration_ms=dur_ms,
+            error_summary=err_text if not ok_flag else None,
+            details={"role": conn_role},
+            ip_address=client_ip,
+            explicit_secrets=(cfg.password, cfg.user),
+        )
+
     if not cfg.db_type:
+        _record_conn(False, "No database type selected")
         return {
             "ok": False,
             "message": "Please select a database type.",
@@ -1236,6 +1391,7 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
         elif cfg.db_type == "mssql" and not cfg.database:
             cfg.database = "master"
         elif cfg.db_type == "sqlite":
+            _record_conn(True)
             return {
                 "ok": True,
                 "message": "SQLite uses local files directly (no server login needed).",
@@ -1246,13 +1402,16 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     if cfg.db_type == "sqlite":
         if payload.role == "source" and cfg.database != ":memory:":
             if not cfg.database or not Path(cfg.database).exists():
+                msg = f"SQLite source file not found: {cfg.database or '(empty path)'}"
+                _record_conn(False, msg)
                 return {
                     "ok": False,
-                    "message": f"SQLite source file not found: {cfg.database or '(empty path)'}",
+                    "message": msg,
                     "tables": [],
                     "role": payload.role,
                 }
     elif not cfg.host.strip():
+        _record_conn(False, "Host is required.")
         return {
             "ok": False,
             "message": "Host is required.",
@@ -1283,9 +1442,12 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
                 resolved_target_name = str(
                     peer_plan.get("target_database_name") or resolved_target_name or ""
                 ) or None
+            ok_flag = bool(res.get("ok"))
+            clean_msg = _sanitize_secret(str(res.get("message", "")), cfg.password)
+            _record_conn(ok_flag, clean_msg if not ok_flag else None)
             return {
-                "ok": bool(res.get("ok")),
-                "message": _sanitize_secret(str(res.get("message", "")), cfg.password),
+                "ok": ok_flag,
+                "message": clean_msg,
                 "tables": res.get("tables", []),
                 "role": payload.role,
                 "database_exists": bool(res.get("database_exists")),
@@ -1318,9 +1480,11 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
             _store_fingerprint(peer_cfg, peer_fp)
             same_server = bool(detect_same_server(cfg, peer_cfg, fp, peer_fp)["same_server"])
 
+        clean_msg = _sanitize_secret(msg, cfg.password)
+        _record_conn(bool(ok), clean_msg if not ok else None)
         return {
             "ok": ok,
-            "message": _sanitize_secret(msg, cfg.password),
+            "message": clean_msg,
             "tables": tables,
             "role": payload.role,
             "same_server": same_server,
@@ -1328,6 +1492,7 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
     except Exception as exc:
         safe_err = _sanitize_secret(str(exc), cfg.password)
         logger.warning("Connection test error (%s): %s", cfg.db_type, safe_err)
+        _record_conn(False, str(exc))
         return {
             "ok": False,
             "message": safe_err,
@@ -1347,6 +1512,7 @@ def start_migration(
         retry_failed_only=False,
         background_tasks=background_tasks,
         owner_user_id=str(user.id) if user is not None else None,
+        client_ip=extract_client_ip(request),
     )
 
 
@@ -1559,51 +1725,158 @@ def _execute_readonly_validation(
 
 
 @app.post("/api/validate")
-def run_validation(req: ValidateRequest) -> dict[str, Any]:
+def run_validation(req: ValidateRequest, request: Request) -> dict[str, Any]:
     """Read-only validation: compare existing source and target tables without writing."""
-    started_at_iso = datetime.now(timezone.utc).isoformat()
+    started_dt = datetime.now(timezone.utc)
+    started_at_iso = started_dt.isoformat()
     start_mono = time.perf_counter()
+    _, current_user = resolve_session_and_user(request, slide_expiry=False)
+    val_user_id = current_user.id if current_user is not None else None
+    client_ip = extract_client_ip(request)
     effective_mode = _normalize_mode(req.app_mode) if req.app_mode is not None else STATE.current_mode
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
+    val_secrets = (src_cfg.password, tgt_cfg.password, src_cfg.user, tgt_cfg.user)
 
-    src_fp = _get_cached_fingerprint(src_cfg) or fetch_server_fingerprint(src_cfg)
-    tgt_fp = _get_cached_fingerprint(tgt_cfg) or fetch_server_fingerprint(tgt_cfg)
-    same_server = bool(detect_same_server(src_cfg, tgt_cfg, src_fp, tgt_fp)["same_server"])
-    if not (tgt_cfg.database or "").strip():
-        plan = resolve_target_database_plan(
+    if effective_mode != "mode3":
+        log_activity(
+            user_id=val_user_id,
+            event_type="VALIDATION_STARTED",
+            action_description=f"Started read-only validation ({src_cfg.db_type} -> {tgt_cfg.db_type})",
+            status="STARTED",
+            source_db_type=src_cfg.db_type,
+            target_db_type=tgt_cfg.db_type,
+            started_at=started_dt,
+            tables_processed=len(req.selected_tables) if req.selected_tables else None,
+            details={"mode": effective_mode},
+            ip_address=client_ip,
+            explicit_secrets=val_secrets,
+        )
+
+    try:
+        src_fp = _get_cached_fingerprint(src_cfg) or fetch_server_fingerprint(src_cfg)
+        tgt_fp = _get_cached_fingerprint(tgt_cfg) or fetch_server_fingerprint(tgt_cfg)
+        same_server = bool(detect_same_server(src_cfg, tgt_cfg, src_fp, tgt_fp)["same_server"])
+        if not (tgt_cfg.database or "").strip():
+            plan = resolve_target_database_plan(
+                src_cfg,
+                tgt_cfg,
+                source_fingerprint=src_fp,
+                target_fingerprint=tgt_fp,
+            )
+            same_server = bool(plan.get("same_server"))
+            if not plan.get("exists"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Target database '{plan.get('target_database_name')}' does not exist "
+                        "(Validate only never creates databases)."
+                    ),
+                )
+            tgt_cfg = ConnectionConfig(
+                db_type=tgt_cfg.db_type,
+                host=tgt_cfg.host,
+                port=tgt_cfg.port,
+                user=tgt_cfg.user,
+                password=tgt_cfg.password,
+                database=str(plan.get("resolved_database") or ""),
+                extra=dict(tgt_cfg.extra),
+            )
+
+        val_results, extra_tables = _execute_readonly_validation(
             src_cfg,
             tgt_cfg,
-            source_fingerprint=src_fp,
-            target_fingerprint=tgt_fp,
+            req.selected_tables if req.selected_tables else None,
+            sample_size=req.sample_size,
         )
-        same_server = bool(plan.get("same_server"))
-        if not plan.get("exists"):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Target database '{plan.get('target_database_name')}' does not exist "
-                    "(Validate only never creates databases)."
-                ),
+    except HTTPException as http_exc:
+        if effective_mode != "mode3":
+            failed_dt = datetime.now(timezone.utc)
+            dur_ms = int(round(max(time.perf_counter() - start_mono, 0.0) * 1000))
+            log_activity(
+                user_id=val_user_id,
+                event_type="VALIDATION_COMPLETED",
+                action_description=f"Validation failed ({src_cfg.db_type} -> {tgt_cfg.db_type})",
+                status="FAILED",
+                source_db_type=src_cfg.db_type,
+                target_db_type=tgt_cfg.db_type,
+                started_at=started_dt,
+                completed_at=failed_dt,
+                duration_ms=dur_ms,
+                error_summary=str(http_exc.detail),
+                details={"mode": effective_mode},
+                ip_address=client_ip,
+                explicit_secrets=val_secrets,
             )
-        tgt_cfg = ConnectionConfig(
-            db_type=tgt_cfg.db_type,
-            host=tgt_cfg.host,
-            port=tgt_cfg.port,
-            user=tgt_cfg.user,
-            password=tgt_cfg.password,
-            database=str(plan.get("resolved_database") or ""),
-            extra=dict(tgt_cfg.extra),
-        )
+        raise
+    except Exception as exc:
+        if effective_mode != "mode3":
+            failed_dt = datetime.now(timezone.utc)
+            dur_ms = int(round(max(time.perf_counter() - start_mono, 0.0) * 1000))
+            log_activity(
+                user_id=val_user_id,
+                event_type="VALIDATION_COMPLETED",
+                action_description=f"Validation failed ({src_cfg.db_type} -> {tgt_cfg.db_type})",
+                status="FAILED",
+                source_db_type=src_cfg.db_type,
+                target_db_type=tgt_cfg.db_type,
+                started_at=started_dt,
+                completed_at=failed_dt,
+                duration_ms=dur_ms,
+                error_summary=str(exc),
+                details={"mode": effective_mode},
+                ip_address=client_ip,
+                explicit_secrets=val_secrets,
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Validation failed: {_sanitize_secret(str(exc), src_cfg.password, tgt_cfg.password)}",
+        ) from exc
 
-    val_results, extra_tables = _execute_readonly_validation(
-        src_cfg,
-        tgt_cfg,
-        req.selected_tables if req.selected_tables else None,
-        sample_size=req.sample_size,
-    )
-
-    now_iso = datetime.now(timezone.utc).isoformat()
+    completed_dt = datetime.now(timezone.utc)
+    now_iso = completed_dt.isoformat()
     duration_sec = round(max(time.perf_counter() - start_mono, 0.0), 3)
+    duration_ms = int(round(duration_sec * 1000))
+
+    if effective_mode != "mode3":
+        total_t = len(val_results)
+        correct_t = sum(1 for r in val_results if r.status == STATUS_CORRECT)
+        partial_t = sum(1 for r in val_results if r.status == STATUS_PARTIAL)
+        failed_t = sum(1 for r in val_results if r.status == STATUS_FAILED)
+        rows_proc = sum(int(getattr(r, "source_row_count", 0) or 0) for r in val_results)
+        success_pct = round((correct_t / total_t) * 100, 1) if total_t else 0.0
+        val_summary = {
+            "total_tables": total_t,
+            "correct_tables": correct_t,
+            "partial_tables": partial_t,
+            "failed_tables": failed_t,
+            "success_pct": success_pct,
+            "extra_target_tables_count": len(extra_tables),
+            "rows_processed": rows_proc,
+        }
+        val_status = "PASSED" if (partial_t == 0 and failed_t == 0) else "MISMATCHES"
+        err_parts = [
+            f"{r.table_name}: {r.error_notes}"
+            for r in val_results
+            if r.status != STATUS_CORRECT and getattr(r, "error_notes", "")
+        ]
+        log_activity(
+            user_id=val_user_id,
+            event_type="VALIDATION_COMPLETED",
+            action_description=f"Read-only validation ({src_cfg.db_type} -> {tgt_cfg.db_type})",
+            status=val_status,
+            source_db_type=src_cfg.db_type,
+            target_db_type=tgt_cfg.db_type,
+            started_at=started_dt,
+            completed_at=completed_dt,
+            duration_ms=duration_ms,
+            tables_processed=total_t,
+            rows_processed=rows_proc,
+            validation_summary=val_summary,
+            error_summary="; ".join(err_parts) if err_parts else None,
+            details={"mode": effective_mode},
+            ip_address=client_ip,
+            explicit_secrets=val_secrets,
+        )
     run_id = str(uuid.uuid4())
     resolved_tgt_name = (tgt_cfg.database or "").strip() or None
     with STATE.lock:
@@ -1778,6 +2051,7 @@ def retry_failed(
         retry_failed_only=True,
         background_tasks=background_tasks,
         owner_user_id=str(user.id) if user is not None else None,
+        client_ip=extract_client_ip(request),
     )
 
 

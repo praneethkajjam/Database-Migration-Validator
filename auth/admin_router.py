@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from audit.service import log_admin_audit
 from auth.rbac import (
     ROLE_ADMIN,
     ROLE_OWNER,
@@ -22,7 +23,7 @@ from auth.rbac import (
     set_user_active_status,
     set_user_role,
 )
-from auth.service import user_public_dict
+from auth.service import extract_client_ip, user_public_dict
 from platform_db.config import get_settings
 from platform_db.models import MigrationHistory, User, UserSession
 
@@ -106,6 +107,7 @@ def admin_get_user(
 def admin_update_user_status(
     user_id: uuid.UUID,
     payload: UserStatusPayload,
+    request: Request,
     auth_ctx: tuple[UserSession, User] = Depends(require_admin),
     db: Session = Depends(get_rbac_db),
 ) -> dict[str, Any]:
@@ -117,6 +119,17 @@ def admin_update_user_status(
         target_user_id=user_id,
         is_active=payload.is_active,
     )
+    action_name = "USER_ACTIVATED" if updated.is_active else "USER_DEACTIVATED"
+    log_admin_audit(
+        db,
+        actor_user_id=actor.id,
+        action=action_name,
+        target_user_id=updated.id,
+        action_description=f"{actor.role} set user active status to {updated.is_active}",
+        details={"is_active": bool(updated.is_active), "target_role": updated.role},
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
     return {"ok": True, "user": _admin_user_dict(updated)}
 
 
@@ -147,6 +160,7 @@ def owner_list_admins(
 def owner_set_user_role(
     user_id: uuid.UUID,
     payload: RoleChangePayload,
+    request: Request,
     auth_ctx: tuple[UserSession, User] = Depends(require_owner),
     db: Session = Depends(get_rbac_db),
 ) -> dict[str, Any]:
@@ -159,12 +173,24 @@ def owner_set_user_role(
         new_role=payload.role,
         settings=get_settings(),
     )
+    action_name = "APPOINT_ADMIN" if updated.role == ROLE_ADMIN else "REMOVE_ADMIN"
+    log_admin_audit(
+        db,
+        actor_user_id=actor.id,
+        action=action_name,
+        target_user_id=updated.id,
+        action_description=f"OWNER updated user role to {updated.role}",
+        details={"new_role": updated.role},
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
     return {"ok": True, "user": _admin_user_dict(updated)}
 
 
 @router.post("/api/owner/admins/{user_id}")
 def owner_appoint_admin(
     user_id: uuid.UUID,
+    request: Request,
     auth_ctx: tuple[UserSession, User] = Depends(require_owner),
     db: Session = Depends(get_rbac_db),
 ) -> dict[str, Any]:
@@ -177,12 +203,23 @@ def owner_appoint_admin(
         new_role=ROLE_ADMIN,
         settings=get_settings(),
     )
+    log_admin_audit(
+        db,
+        actor_user_id=actor.id,
+        action="APPOINT_ADMIN",
+        target_user_id=updated.id,
+        action_description="OWNER appointed user as ADMIN",
+        details={"new_role": updated.role},
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
     return {"ok": True, "user": _admin_user_dict(updated)}
 
 
 @router.delete("/api/owner/admins/{user_id}")
 def owner_remove_admin(
     user_id: uuid.UUID,
+    request: Request,
     auth_ctx: tuple[UserSession, User] = Depends(require_owner),
     db: Session = Depends(get_rbac_db),
 ) -> dict[str, Any]:
@@ -195,6 +232,16 @@ def owner_remove_admin(
         new_role=ROLE_USER,
         settings=get_settings(),
     )
+    log_admin_audit(
+        db,
+        actor_user_id=actor.id,
+        action="REMOVE_ADMIN",
+        target_user_id=updated.id,
+        action_description="OWNER removed ADMIN privileges",
+        details={"new_role": updated.role},
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
     return {"ok": True, "user": _admin_user_dict(updated)}
 
 
