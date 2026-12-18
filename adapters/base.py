@@ -23,6 +23,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import URL
+from sqlalchemy.pool import NullPool
 
 logger = logging.getLogger(__name__)
 
@@ -202,19 +203,38 @@ class SQLAlchemyBaseAdapter(DatabaseAdapter):
         )
 
     def _engine_kwargs(self) -> dict[str, Any]:
-        return {"pool_pre_ping": True, "future": True}
+        return {"poolclass": NullPool, "future": True}
 
     def connect(self) -> None:
         if self.engine is not None:
             return
+        from adapters.ssrf import validate_database_target
+
+        resolved = validate_database_target(self.config)
         url = self._build_url()
-        self.engine = create_engine(url, **self._engine_kwargs())
+        kwargs = self._engine_kwargs()
+        if resolved is not None and isinstance(url, URL):
+            dialect = (self.dialect_name or "").strip().lower()
+            if dialect in {"postgres", "postgresql"}:
+                connect_args = dict(kwargs.get("connect_args") or {})
+                connect_args["hostaddr"] = resolved.pinned_ip
+                kwargs["connect_args"] = connect_args
+            else:
+                pinned_host = (
+                    f"{resolved.pinned_ip}\\{resolved.instance_name}"
+                    if resolved.instance_name
+                    else resolved.pinned_ip
+                )
+                url = url.set(host=pinned_host)
+        self.engine = create_engine(url, **kwargs)
         logger.info("Connected %s adapter to %s", self.dialect_name, self.config.database)
 
     def disconnect(self) -> None:
         if self.engine is not None:
-            self.engine.dispose()
-            self.engine = None
+            try:
+                self.engine.dispose()
+            finally:
+                self.engine = None
             logger.info("Disconnected %s adapter", self.dialect_name)
 
     def _ensure_engine(self) -> Engine:
@@ -230,8 +250,16 @@ class SQLAlchemyBaseAdapter(DatabaseAdapter):
                 conn.execute(text(self._health_query()))
             return True, f"Connected to {self.dialect_name} ({self.config.database})"
         except Exception as exc:
-            logger.warning("Connection test failed for %s: %s", self.dialect_name, exc)
-            return False, str(exc)
+            from adapters.ssrf import SSRFBlockedError
+
+            if isinstance(exc, SSRFBlockedError):
+                return False, str(exc)
+            msg = str(exc)
+            for secret in (self.config.password, self.config.user):
+                if secret:
+                    msg = msg.replace(secret, "***")
+            logger.warning("Connection test failed for %s: %s", self.dialect_name, msg)
+            return False, msg
 
     def _health_query(self) -> str:
         return "SELECT 1"

@@ -58,6 +58,10 @@ class PlatformSettings(BaseSettings):
     email_from: str = Field(default="", validation_alias="EMAIL_FROM")
     app_base_url: str = Field(default="http://localhost:8000", validation_alias="APP_BASE_URL")
     auth_required_override: bool | None = Field(default=None, validation_alias="AUTH_REQUIRED")
+    allow_private_db_targets_override: bool | None = Field(
+        default=None,
+        validation_alias="ALLOW_PRIVATE_DB_TARGETS",
+    )
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -104,7 +108,7 @@ class PlatformSettings(BaseSettings):
         cleaned = str(value).strip().rstrip("/")
         return cleaned or "http://localhost:8000"
 
-    @field_validator("auth_required_override", mode="before")
+    @field_validator("auth_required_override", "allow_private_db_targets_override", mode="before")
     @classmethod
     def _parse_optional_bool(cls, value: Any) -> bool | None:
         if value is None:
@@ -131,6 +135,13 @@ class PlatformSettings(BaseSettings):
     def has_platform_db(self) -> bool:
         """Return True when a platform DATABASE_URL is configured."""
         return bool(self.database_url)
+
+    @property
+    def allow_private_db_targets(self) -> bool:
+        """Allow private/loopback external DB targets only in explicit local opt-in mode."""
+        if self.app_env != "local":
+            return False
+        return bool(self.allow_private_db_targets_override)
 
 
 @lru_cache(maxsize=1)

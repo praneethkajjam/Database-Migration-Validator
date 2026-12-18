@@ -206,6 +206,12 @@ class MigrationHistory(Base):
         default=False,
         server_default=text("false"),
     )
+    created_by_app: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     total_tables: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     correct_tables: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
@@ -221,6 +227,14 @@ class MigrationHistory(Base):
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # PRIVACY: Store ONLY sanitized extra table names present on target; never write row data or secrets.
+    extra_target_tables: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     # PRIVACY: Store ONLY sanitized per-table metadata (table name, status, source_rows, target_rows,
     # sanitized error message) here. Never write passwords, hosts, ports, connection strings, or row data.
     table_results: Mapped[list[dict[str, Any]]] = mapped_column(
