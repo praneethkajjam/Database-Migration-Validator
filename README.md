@@ -167,11 +167,19 @@ python -m pip install -r requirements.txt
 
 ### 2. Configure environment variables
 
-Copy `.env.example` to `.env` and fill in your source/target database credentials (never hardcode credentials in code):
+Copy `.env.example` to `.env` and fill in your settings (never hardcode credentials or commit `.env`):
 
 ```bash
 cp .env.example .env
 ```
+
+Key platform environment variables (see `.env.example` for placeholders):
+- `DATABASE_URL`: Optional PostgreSQL URL (`postgres://` / `postgresql://` normalized to `postgresql+psycopg2://`); local Docker `platform_db` runs on port `5433`.
+- `APP_ENV`: `local` (default), `staging`, or `production`.
+- `APP_BASE_URL`: Public base URL used in verification and password-reset links (default `http://localhost:8000`).
+- `AUTH_REQUIRED`: Defaults to `false` in `local` and `true` in `staging`/`production` (blocks Mode 1 & Mode 2 when logged out while keeping Demo public).
+- `SECRET_KEY`, `OWNER_EMAIL`, `SESSION_LIFETIME_HOURS` (`168` default).
+- `EMAIL_PROVIDER` (`console` allowed in `local` only; `brevo` or `resend` HTTPS APIs for `staging`/`production`), `EMAIL_API_KEY`, `EMAIL_FROM`.
 
 ### 3. Start local test databases (optional, requires Docker)
 

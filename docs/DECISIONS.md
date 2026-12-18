@@ -4,10 +4,13 @@
    - The platform PostgreSQL tables (`migration_history`, `activity_logs`, `audit_log`) never store external database hostnames, ports, usernames, passwords, full connection strings, or customer table row data.
    - Only database dialects (`source_db_type`, `target_db_type`), database names, sanitized per-table validation counts/statuses, and sanitized error summaries are persisted.
 
-2. **Email provider selection (undecided)**
-   - `EMAIL_PROVIDER`, `EMAIL_API_KEY`, and `EMAIL_FROM` are currently placeholders in `platform_db/config.py` and `.env.example`.
-   - The concrete transactional email provider will be finalized in Phase 3 before implementing registration email verification and password reset delivery.
+2. **Email delivery via HTTPS API (`brevo` / `resend`), SMTP not used**
+   - Transactional email uses pluggable `EmailSender` HTTPS REST adapters (`brevo` and `resend` via `httpx`) instead of SMTP because Render's free tier blocks outbound SMTP ports.
+   - `EMAIL_PROVIDER=console` prints messages and verification links to stdout and is permitted **only** when `APP_ENV=local`. Staging and production fail registration/resets clearly if a real HTTPS provider (`brevo` or `resend` with `EMAIL_API_KEY` and `EMAIL_FROM`) is missing.
 
-3. **Demo stays public without login *(pending owner confirmation)***
-   - Mode 3 (the interactive SQLite demo reached via **Try demo** in the header) remains publicly accessible without signing in so visitors can evaluate the validator immediately with zero setup.
-   - Please confirm whether you want Demo to stay public permanently or require authentication later.
+3. **Demo stays public without login**
+   - Mode 3 (the interactive SQLite demo reached via **Try demo** in the header), the landing page, `/health`, the theme toggle, and static assets remain publicly accessible without authentication.
+
+4. **`AUTH_REQUIRED` behavior & local compatibility**
+   - `AUTH_REQUIRED` defaults to `false` when `APP_ENV=local` (and in tests), and defaults to `true` when `APP_ENV` is `staging` or `production`.
+   - When `AUTH_REQUIRED=true`, Mode 1 and Mode 2 pages redirect logged-out visitors to `/login` and their API endpoints return `401`, and the server refuses to start if `DATABASE_URL` is unconfigured. When `AUTH_REQUIRED=false`, local Demo, Mode 1, Mode 2, and local `data/history.db` continue working as before.

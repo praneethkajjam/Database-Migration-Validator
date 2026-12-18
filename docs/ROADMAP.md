@@ -17,8 +17,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 2. **[Done] Phase 2 — PostgreSQL platform database & environment configuration**
    Added `pydantic-settings` config (`platform_db/config.py`) with URL normalization and secret masking, local `platform_db` PostgreSQL 16 Docker service (port `5433`), SQLAlchemy 2.x schema (`platform_db/models.py`) + initial Alembic migration (`20261218_0001`), optional connection pooling (`platform_db/database.py`), `GET /health`, tests, `docs/DATABASE.md`, and `docs/DECISIONS.md`.
 
-3. **Phase 3 — Authentication**
-   Implement registration, email verification via an email service, login/logout, password hashing, session management, forgot/reset password, default `USER` role, profile editing (display name, email with re-verification, password change requiring current password), and self-service account deletion.
+3. **[Done] Phase 3 — Authentication**
+   Implemented Argon2id password hashing, SHA-256 hashed server sessions & auth tokens, CSRF protection, per-IP/email rate limiting & failed-login cooldowns, pluggable `console` (local only) / `brevo` / `resend` HTTPS email delivery, auth/profile FastAPI endpoints, `AUTH_REQUIRED` access guards, security headers, and auth/profile UI views.
 
 4. **Phase 4 — Role-based access control (`USER` / `ADMIN` / `OWNER`)**
    Configure `OWNER` via `OWNER_EMAIL`, restrict admin appointment/removal exclusively to `OWNER`, protect admin routes, and enforce strict per-user data isolation.
