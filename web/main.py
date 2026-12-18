@@ -62,10 +62,13 @@ from web.sample_data import (  # noqa: E402
     resolve_target_database_plan,
     test_target_connection_optional_db,
 )
+from platform_db.config import safe_startup_summary  # noqa: E402
+from platform_db.database import check_platform_db_health  # noqa: E402
 
 load_dotenv()
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
+logger.info("Platform configuration: %s", safe_startup_summary())
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -995,6 +998,15 @@ def serve_index() -> FileResponse:
         STATIC_DIR / "index.html",
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
+
+
+@app.get("/health")
+def health_check() -> dict[str, str]:
+    """Return app status and platform database connectivity without exposing connection details."""
+    return {
+        "status": "ok",
+        "platform_db": check_platform_db_health(),
+    }
 
 
 @app.get("/api/defaults")
