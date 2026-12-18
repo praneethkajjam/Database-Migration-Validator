@@ -114,7 +114,7 @@ def test_schema_privacy_and_offline_alembic_sql_generation(capsys):
 
     cfg = build_alembic_config("postgresql+psycopg2://user:pass@localhost:5433/platform_db")
     command.upgrade(cfg, "head", sql=True)
-    command.downgrade(cfg, "20261218_0001:base", sql=True)
+    command.downgrade(cfg, "20261218_0002:base", sql=True)
     captured = capsys.readouterr().out
     for table_name in ("users", "sessions", "auth_tokens", "migration_history", "activity_logs", "audit_log"):
         assert f"CREATE TABLE {table_name}" in captured

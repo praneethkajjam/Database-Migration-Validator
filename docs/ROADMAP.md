@@ -23,8 +23,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 4. **[Done] Phase 4 — Role-based access control (`USER` / `ADMIN` / `OWNER`)**
    Implemented `auth/rbac.py` and `auth/admin_router.py` with `USER`/`ADMIN`/`OWNER` permissions, `OWNER_EMAIL` exclusive owner synchronization, reusable server-side dependencies (`require_authenticated_user`, `require_admin`, `require_owner`), self-role modification blocks, `ADMIN` vs `OWNER` hierarchy enforcement, and per-user data/job ownership isolation (`assert_owns_resource`).
 
-5. **Phase 5 — Activity tracking & audit logging**
-   Record registration/login events, connection attempts, source/target database dialects, migration/validation outcomes (success/partial/failed), table/row counts, duration, sanitized errors, profile edits, and admin actions.
+5. **[Done] Phase 5 — Activity tracking & audit logging**
+   Extended `activity_logs` via Alembic migration `20261218_0002` with dialects, timestamps, duration, table/row counts, `validation_summary`, `error_summary`, and append-only immutability guards; built `audit/` (`sanitizer.py`, `service.py`, `router.py`) tracking auth/profile, DB connection tests, migrations, validations, and admin/owner actions with protected paginated user/admin query and stats APIs.
 
 6. **Phase 6 — Admin dashboard**
    Provide totals and active user counts, migration attempt/success/failure metrics, user management, per-user activity, full searchable/filterable activity history, and `OWNER`-only administrator management.
