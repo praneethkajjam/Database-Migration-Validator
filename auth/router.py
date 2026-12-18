@@ -268,9 +268,11 @@ def api_logout(
     response: Response,
     db: Session = Depends(_get_auth_db),
 ) -> Any:
+    from web.tenant_state import TENANT_MANAGER, WORKSPACE_COOKIE_NAME
+
     session, user = _require_csrf(request)
     settings = get_settings()
-    return logout_current_session(
+    result = logout_current_session(
         db,
         session=session,
         user=user,
@@ -278,6 +280,8 @@ def api_logout(
         ip_address=extract_client_ip(request),
         settings=settings,
     )
+    TENANT_MANAGER.clear_session(str(user.id), request.cookies.get(WORKSPACE_COOKIE_NAME))
+    return result
 
 
 @router.post("/api/auth/logout-all")
@@ -286,19 +290,23 @@ def api_logout_all(
     response: Response,
     db: Session = Depends(_get_auth_db),
 ) -> Any:
+    from web.tenant_state import TENANT_MANAGER
+
     session, user = _require_authenticated_user(request, response)
     settings = get_settings()
     try:
         validate_csrf_for_request(request, session, settings)
     except AuthError as exc:
         return _handle_auth_exception(exc)
-    return logout_all_sessions(
+    result = logout_all_sessions(
         db,
         user=user,
         response=response,
         ip_address=extract_client_ip(request),
         settings=settings,
     )
+    TENANT_MANAGER.clear_session(str(user.id), None)
+    return result
 
 
 @router.post("/api/auth/forgot-password")
@@ -449,11 +457,13 @@ def api_delete_profile(
     response: Response,
     db: Session = Depends(_get_auth_db),
 ) -> Any:
+    from web.tenant_state import TENANT_MANAGER
+
     session, user = _require_authenticated_user(request, response)
     settings = get_settings()
     try:
         validate_csrf_for_request(request, session, settings, submitted_field_token=payload.csrf_token)
-        return delete_own_account(
+        result = delete_own_account(
             db,
             user=user,
             current_password=payload.current_password,
@@ -462,5 +472,7 @@ def api_delete_profile(
             ip_address=extract_client_ip(request),
             settings=settings,
         )
+        TENANT_MANAGER.clear_session(str(user.id), None)
+        return result
     except (AuthError, EmailConfigError, EmailDeliveryError) as exc:
         return _handle_auth_exception(exc)

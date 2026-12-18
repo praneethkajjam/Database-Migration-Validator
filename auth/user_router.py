@@ -151,6 +151,7 @@ def migration_history_to_dict(row: MigrationHistory, *, include_tables: bool = F
         "source_db_name": row.source_db_name,
         "target_db_name": row.target_db_name,
         "same_server": bool(row.same_server),
+        "created_by_app": bool(getattr(row, "created_by_app", False)),
         "status": row.status,
         "validation_status": val_details["overall_status"],
         "total_tables": int(row.total_tables or 0),
@@ -161,6 +162,8 @@ def migration_history_to_dict(row: MigrationHistory, *, include_tables: bool = F
         "started_at": row.started_at.isoformat() if row.started_at else None,
         "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         "duration_ms": row.duration_ms,
+        "error_summary": getattr(row, "error_summary", None),
+        "extra_target_tables": list(getattr(row, "extra_target_tables", None) or []),
     }
     if include_tables:
         payload["validation_details"] = val_details

@@ -32,9 +32,11 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import URL
+from sqlalchemy.pool import NullPool
 
 from adapters import get_adapter
 from adapters.base import ConnectionConfig
+from adapters.ssrf import SSRFBlockedError, validate_database_target
 
 logger = logging.getLogger(__name__)
 
@@ -699,19 +701,27 @@ def _sanitize_msg(text_val: str, *secrets: str) -> str:
 
 
 def _admin_engine(server_cfg: ConnectionConfig, use_maintenance_db: bool = False):
-    """Build a server-level SQLAlchemy engine (AUTOCOMMIT) without requiring the target DB."""
+    """Build a server-level SQLAlchemy engine (AUTOCOMMIT) with SSRF check and NullPool."""
     dialect = server_cfg.db_type.strip().lower()
+    resolved = validate_database_target(server_cfg)
+    pinned_host = server_cfg.host or "localhost"
+    if resolved is not None and dialect not in {"postgres", "postgresql"}:
+        pinned_host = (
+            f"{resolved.pinned_ip}\\{resolved.instance_name}"
+            if resolved.instance_name
+            else resolved.pinned_ip
+        )
     if dialect in {"mysql", "mariadb"}:
         url = URL.create(
             drivername="mysql+pymysql",
             username=server_cfg.user or None,
             password=server_cfg.password or None,
-            host=server_cfg.host or "localhost",
+            host=pinned_host,
             port=server_cfg.port or 3306,
             database=None,
             query={"charset": "utf8mb4"},
         )
-        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+        return create_engine(url, isolation_level="AUTOCOMMIT", poolclass=NullPool, future=True)
 
     if dialect in {"postgres", "postgresql"}:
         pg_db = "postgres" if use_maintenance_db else (server_cfg.database or "postgres")
@@ -723,18 +733,25 @@ def _admin_engine(server_cfg: ConnectionConfig, use_maintenance_db: bool = False
             port=server_cfg.port or 5432,
             database=pg_db,
         )
-        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+        pg_kwargs: dict[str, Any] = {
+            "isolation_level": "AUTOCOMMIT",
+            "poolclass": NullPool,
+            "future": True,
+        }
+        if resolved is not None:
+            pg_kwargs["connect_args"] = {"hostaddr": resolved.pinned_ip}
+        return create_engine(url, **pg_kwargs)
 
     if dialect in {"mssql", "sqlserver"}:
         url = URL.create(
             drivername="mssql+pymssql",
             username=server_cfg.user or None,
             password=server_cfg.password or None,
-            host=server_cfg.host or "localhost",
+            host=pinned_host,
             port=server_cfg.port or 1433,
             database="master",
         )
-        return create_engine(url, isolation_level="AUTOCOMMIT", future=True)
+        return create_engine(url, isolation_level="AUTOCOMMIT", poolclass=NullPool, future=True)
 
     if dialect == "oracle":
         service_name = server_cfg.extra.get("service_name") or server_cfg.database
@@ -743,11 +760,11 @@ def _admin_engine(server_cfg: ConnectionConfig, use_maintenance_db: bool = False
             drivername="oracle+oracledb",
             username=server_cfg.user or None,
             password=server_cfg.password or None,
-            host=server_cfg.host or "localhost",
+            host=pinned_host,
             port=server_cfg.port or 1521,
             query=query,
         )
-        return create_engine(url, future=True)
+        return create_engine(url, poolclass=NullPool, future=True)
 
     raise ValueError(f"Unsupported database type for provisioning: {server_cfg.db_type}")
 
@@ -1803,6 +1820,8 @@ def test_target_connection_optional_db(
                             "on the target server yet."
                         ),
                     }
+            except SSRFBlockedError:
+                raise
             except Exception:
                 pass
             finally:

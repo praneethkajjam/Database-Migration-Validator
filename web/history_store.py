@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 DEFAULT_HISTORY_DB_PATH = Path("data") / "history.db"
+logger = logging.getLogger(__name__)
 
 _CATEGORY_RANK = {
     "missing": 0,
@@ -17,6 +20,122 @@ _CATEGORY_RANK = {
     "partial": 2,
     "correct": 3,
 }
+
+_RUN_TYPE_TO_DB = {
+    "migrated and validated": "MIGRATE_AND_VALIDATE",
+    "migrate_and_validate": "MIGRATE_AND_VALIDATE",
+    "validated only": "VALIDATE_ONLY",
+    "validate_only": "VALIDATE_ONLY",
+    "retry failed": "RETRY_FAILED",
+    "retry_failed": "RETRY_FAILED",
+}
+
+_DB_TO_RUN_TYPE = {
+    "MIGRATE_AND_VALIDATE": "Migrated and validated",
+    "VALIDATE_ONLY": "Validated only",
+    "RETRY_FAILED": "Retry failed",
+}
+
+
+def _db_run_type_from_label(label: str | None) -> str:
+    key = (label or "").strip().lower()
+    return _RUN_TYPE_TO_DB.get(key, "MIGRATE_AND_VALIDATE")
+
+
+def _label_from_db_run_type(db_val: str | None) -> str:
+    return _DB_TO_RUN_TYPE.get((db_val or "").strip().upper(), "Migrated and validated")
+
+
+def _parse_iso_utc(raw: Any) -> datetime:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+    text_val = str(raw or "").strip()
+    if text_val:
+        if text_val.endswith("Z"):
+            text_val = text_val[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text_val)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc)
+
+
+def _compute_run_comparison(
+    earlier: dict[str, Any],
+    later: dict[str, Any],
+    trend: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute per-table diff summary and chronological trend payload for two runs."""
+    early_map = {r["table_name"]: r for r in earlier.get("results") or []}
+    late_map = {r["table_name"]: r for r in later.get("results") or []}
+    all_tables = list(dict.fromkeys([*early_map.keys(), *late_map.keys()]))
+
+    table_diffs: list[dict[str, Any]] = []
+    changed_count = 0
+    improved_count = 0
+    regressed_count = 0
+    unchanged_count = 0
+
+    for tbl in all_tables:
+        e = early_map.get(tbl)
+        l = late_map.get(tbl)
+        e_cat = e["status_category"] if e else "missing"
+        l_cat = l["status_category"] if l else "missing"
+        e_rank = _CATEGORY_RANK.get(e_cat, 0)
+        l_rank = _CATEGORY_RANK.get(l_cat, 0)
+
+        if e_cat == l_cat:
+            change = "unchanged"
+            unchanged_count += 1
+        elif l_rank > e_rank:
+            change = "improved"
+            improved_count += 1
+            changed_count += 1
+        elif l_rank < e_rank:
+            change = "regressed"
+            regressed_count += 1
+            changed_count += 1
+        else:
+            change = "changed"
+            changed_count += 1
+
+        table_diffs.append(
+            {
+                "table_name": tbl,
+                "earlier_status": e["status"] if e else "Not run",
+                "earlier_category": e_cat,
+                "later_status": l["status"] if l else "Not run",
+                "later_category": l_cat,
+                "earlier_source_rows": e["source_rows"] if e else None,
+                "earlier_target_rows": e["target_rows"] if e else None,
+                "later_source_rows": l["source_rows"] if l else None,
+                "later_target_rows": l["target_rows"] if l else None,
+                "change": change,
+            }
+        )
+
+    same_pair = (
+        earlier["source"]["db_type"] == later["source"]["db_type"]
+        and earlier["source"]["database"].lower() == later["source"]["database"].lower()
+        and earlier["target"]["db_type"] == later["target"]["db_type"]
+        and earlier["target"]["database"].lower() == later["target"]["database"].lower()
+    )
+
+    return {
+        "earlier_run": earlier,
+        "later_run": later,
+        "same_source_target": same_pair,
+        "summary": {
+            "total_tables": len(table_diffs),
+            "changed": changed_count,
+            "improved": improved_count,
+            "regressed": regressed_count,
+            "unchanged": unchanged_count,
+        },
+        "table_diffs": table_diffs,
+        "trend": trend,
+    }
 
 
 def scrub_secrets(text: str, *secrets: str) -> str:
@@ -379,55 +498,6 @@ class SQLiteHistoryAdapter(HistoryStore):
         else:
             earlier, later = run_a, run_b
 
-        early_map = {r["table_name"]: r for r in earlier["results"]}
-        late_map = {r["table_name"]: r for r in later["results"]}
-        all_tables = list(dict.fromkeys([*early_map.keys(), *late_map.keys()]))
-
-        table_diffs: list[dict[str, Any]] = []
-        changed_count = 0
-        improved_count = 0
-        regressed_count = 0
-        unchanged_count = 0
-
-        for tbl in all_tables:
-            e = early_map.get(tbl)
-            l = late_map.get(tbl)
-            e_cat = e["status_category"] if e else "missing"
-            l_cat = l["status_category"] if l else "missing"
-            e_rank = _CATEGORY_RANK.get(e_cat, 0)
-            l_rank = _CATEGORY_RANK.get(l_cat, 0)
-
-            if e_cat == l_cat:
-                change = "unchanged"
-                unchanged_count += 1
-            elif l_rank > e_rank:
-                change = "improved"
-                improved_count += 1
-                changed_count += 1
-            elif l_rank < e_rank:
-                change = "regressed"
-                regressed_count += 1
-                changed_count += 1
-            else:
-                change = "changed"
-                changed_count += 1
-
-            table_diffs.append(
-                {
-                    "table_name": tbl,
-                    "earlier_status": e["status"] if e else "Not run",
-                    "earlier_category": e_cat,
-                    "later_status": l["status"] if l else "Not run",
-                    "later_category": l_cat,
-                    "earlier_source_rows": e["source_rows"] if e else None,
-                    "earlier_target_rows": e["target_rows"] if e else None,
-                    "later_source_rows": l["source_rows"] if l else None,
-                    "later_target_rows": l["target_rows"] if l else None,
-                    "change": change,
-                }
-            )
-
-        # Collect chronological trend for runs sharing later run's source & target endpoints
         with self._connect() as conn:
             trend_rows = conn.execute(
                 """
@@ -459,25 +529,495 @@ class SQLiteHistoryAdapter(HistoryStore):
             }
             for tr in trend_rows
         ]
+        return _compute_run_comparison(earlier, later, trend)
 
-        same_pair = (
-            earlier["source"]["db_type"] == later["source"]["db_type"]
-            and earlier["source"]["database"].lower() == later["source"]["database"].lower()
-            and earlier["target"]["db_type"] == later["target"]["db_type"]
-            and earlier["target"]["database"].lower() == later["target"]["database"].lower()
+
+def _sanitize_history_table_entry(tbl: dict[str, Any]) -> dict[str, Any]:
+    """Strip any secrets/SQL/row data from a Mode 1 table validation entry."""
+    from audit.sanitizer import sanitize_error_message
+
+    err_raw = str(tbl.get("error_message") or tbl.get("error_notes") or tbl.get("error_summary") or "")
+    safe_err = sanitize_error_message(err_raw, max_length=400) or ""
+    return {
+        "table_name": str(tbl.get("table_name") or ""),
+        "status": str(tbl.get("status") or ""),
+        "status_category": str(tbl.get("status_category") or "failed"),
+        "source_rows": int(tbl.get("source_rows") or 0),
+        "target_rows": int(tbl.get("target_rows") or 0),
+        "source_col_count": int(tbl.get("source_col_count") or 0),
+        "target_col_count": int(tbl.get("target_col_count") or 0),
+        "sample_checked": int(tbl.get("sample_checked") or 0),
+        "sample_mismatches": int(tbl.get("sample_mismatches") or 0),
+        "duration_seconds": tbl.get("duration_seconds"),
+        "error_message": safe_err,
+        "error_notes": safe_err,
+        "column_diffs": [],
+        "demo_note": "",
+    }
+
+
+def _migration_history_row_to_entry(row: Any, *, include_results: bool = False) -> dict[str, Any]:
+    """Convert a PostgreSQL MigrationHistory row into the Mode 1 History payload."""
+    total = int(getattr(row, "total_tables", 0) or 0)
+    correct = int(getattr(row, "correct_tables", 0) or 0)
+    partial = int(getattr(row, "partial_tables", 0) or 0)
+    failed = int(getattr(row, "failed_tables", 0) or 0)
+    success_pct = round((correct / total) * 100.0, 1) if total > 0 else 0.0
+
+    row_status = str(getattr(row, "status", "") or "").upper()
+    if row_status == "INTERRUPTED":
+        overall_status = "failed"
+    elif total > 0 and failed == 0 and partial == 0 and row_status == "SUCCESS":
+        overall_status = "correct"
+    elif failed > 0 or row_status == "FAILED":
+        overall_status = "failed"
+    elif partial > 0 or row_status == "PARTIAL":
+        overall_status = "partial"
+    else:
+        overall_status = "correct"
+
+    started_dt = getattr(row, "started_at", None)
+    finished_dt = getattr(row, "finished_at", None) or started_dt
+    dur_ms = getattr(row, "duration_ms", None)
+    dur_sec = round(float(dur_ms) / 1000.0, 3) if dur_ms is not None else 0.0
+    created_by_app = bool(getattr(row, "created_by_app", False))
+
+    entry: dict[str, Any] = {
+        "run_id": str(row.id),
+        "started_at": started_dt.isoformat() if started_dt else "",
+        "ended_at": finished_dt.isoformat() if finished_dt else "",
+        "duration_seconds": dur_sec,
+        "run_type": _label_from_db_run_type(row.run_type),
+        "status": row_status,
+        "error_summary": getattr(row, "error_summary", None),
+        "source": {
+            "db_type": row.source_db_type,
+            "host": "",
+            "port": None,
+            "database": row.source_db_name,
+        },
+        "target": {
+            "db_type": row.target_db_type,
+            "host": "",
+            "port": None,
+            "database": row.target_db_name,
+            "created_by_app": created_by_app,
+        },
+        "same_server": bool(row.same_server),
+        "overall_status": overall_status,
+        "summary": {
+            "total_tables": total,
+            "transferred_correctly": correct,
+            "partially_transferred": partial,
+            "failed": failed,
+            "success_pct": success_pct,
+        },
+        "app_version": "1.0.0",
+        "extra_target_tables": list(getattr(row, "extra_target_tables", None) or []),
+    }
+    if include_results:
+        entry["results"] = [
+            _sanitize_history_table_entry(t)
+            for t in (getattr(row, "table_results", None) or [])
+            if isinstance(t, dict)
+        ]
+    return entry
+
+
+class PostgresHistoryAdapter(HistoryStore):
+    """Per-user PostgreSQL-backed implementation of HistoryStore using migration_history."""
+
+    def __init__(self, session_factory: Callable[[], Any], user_id: str | uuid.UUID) -> None:
+        self.session_factory = session_factory
+        self.user_uuid = user_id if isinstance(user_id, uuid.UUID) else uuid.UUID(str(user_id))
+
+    def save_run(self, record: dict[str, Any]) -> str:
+        from sqlalchemy import select
+        from audit.sanitizer import sanitize_error_message
+        from platform_db.models import MigrationHistory
+
+        run_id_str = str(record["run_id"])
+        try:
+            run_uuid = uuid.UUID(run_id_str)
+        except ValueError:
+            run_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"dmv-history:{self.user_uuid}:{run_id_str}")
+            run_id_str = str(run_uuid)
+
+        started_dt = _parse_iso_utc(record.get("started_at"))
+        ended_dt = _parse_iso_utc(record.get("ended_at") or started_dt)
+        duration_ms = int(round(float(record.get("duration_seconds") or 0.0) * 1000))
+
+        src = record.get("source") or {}
+        tgt = record.get("target") or {}
+        summary = record.get("summary") or {}
+        raw_tables = [t for t in (record.get("results") or []) if isinstance(t, dict)]
+        safe_tables = [_sanitize_history_table_entry(t) for t in raw_tables]
+        extra_tables = [str(t) for t in (record.get("extra_target_tables") or [])]
+
+        total_t = int(summary.get("total_tables") or len(safe_tables))
+        correct_t = int(summary.get("transferred_correctly") or 0)
+        partial_t = int(summary.get("partially_transferred") or 0)
+        failed_t = int(summary.get("failed") or 0)
+        rows_proc = sum(int(t.get("source_rows") or 0) for t in safe_tables)
+
+        if failed_t == 0 and partial_t == 0:
+            db_status = "SUCCESS"
+        elif correct_t == 0 and partial_t == 0 and failed_t > 0:
+            db_status = "FAILED"
+        else:
+            db_status = "PARTIAL"
+
+        err_summary = sanitize_error_message(
+            "; ".join(
+                f"{t['table_name']}: {t['error_message']}"
+                for t in safe_tables
+                if t.get("error_message")
+            )
+            or None,
+            max_length=500,
         )
 
-        return {
-            "earlier_run": earlier,
-            "later_run": later,
-            "same_source_target": same_pair,
-            "summary": {
-                "total_tables": len(table_diffs),
-                "changed": changed_count,
-                "improved": improved_count,
-                "regressed": regressed_count,
-                "unchanged": unchanged_count,
-            },
-            "table_diffs": table_diffs,
-            "trend": trend,
-        }
+        with self.session_factory() as db:
+            try:
+                existing = db.execute(
+                    select(MigrationHistory).where(
+                        MigrationHistory.id == run_uuid,
+                        MigrationHistory.user_id == self.user_uuid,
+                    )
+                ).scalar_one_or_none()
+                if existing is None:
+                    existing = MigrationHistory(
+                        id=run_uuid,
+                        user_id=self.user_uuid,
+                        run_type=_db_run_type_from_label(record.get("run_type")),
+                        mode="MODE1",
+                        source_db_type=str(src.get("db_type") or "")[:32],
+                        target_db_type=str(tgt.get("db_type") or "")[:32],
+                        source_db_name=str(src.get("database") or "")[:128],
+                        target_db_name=str(tgt.get("database") or "")[:128],
+                        same_server=bool(record.get("same_server")),
+                        created_by_app=bool(tgt.get("created_by_app")),
+                        status=db_status,
+                        total_tables=total_t,
+                        correct_tables=correct_t,
+                        partial_tables=partial_t,
+                        failed_tables=failed_t,
+                        rows_processed=rows_proc,
+                        started_at=started_dt,
+                        finished_at=ended_dt,
+                        duration_ms=duration_ms,
+                        error_summary=err_summary,
+                        extra_target_tables=extra_tables,
+                        table_results=safe_tables,
+                    )
+                    db.add(existing)
+                else:
+                    existing.run_type = _db_run_type_from_label(record.get("run_type"))
+                    existing.source_db_type = str(src.get("db_type") or "")[:32]
+                    existing.target_db_type = str(tgt.get("db_type") or "")[:32]
+                    existing.source_db_name = str(src.get("database") or "")[:128]
+                    existing.target_db_name = str(tgt.get("database") or "")[:128]
+                    existing.same_server = bool(record.get("same_server"))
+                    existing.created_by_app = bool(tgt.get("created_by_app"))
+                    existing.status = db_status
+                    existing.total_tables = total_t
+                    existing.correct_tables = correct_t
+                    existing.partial_tables = partial_t
+                    existing.failed_tables = failed_t
+                    existing.rows_processed = rows_proc
+                    existing.finished_at = ended_dt
+                    existing.duration_ms = duration_ms
+                    existing.error_summary = err_summary
+                    existing.extra_target_tables = extra_tables
+                    existing.table_results = safe_tables
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return run_id_str
+
+    def list_runs(
+        self,
+        *,
+        run_type: str | None = None,
+        db_query: str | None = None,
+        status_filter: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        from sqlalchemy import func, or_, select
+        from platform_db.models import MigrationHistory
+
+        with self.session_factory() as db:
+            stmt = select(MigrationHistory).where(
+                MigrationHistory.user_id == self.user_uuid,
+                MigrationHistory.mode == "MODE1",
+            )
+            if run_type and run_type.strip().lower() != "all":
+                stmt = stmt.where(MigrationHistory.run_type == _db_run_type_from_label(run_type))
+
+            if db_query and db_query.strip():
+                pat = f"%{db_query.strip().lower()}%"
+                stmt = stmt.where(
+                    or_(
+                        func.lower(MigrationHistory.source_db_name).like(pat),
+                        func.lower(MigrationHistory.target_db_name).like(pat),
+                        func.lower(MigrationHistory.source_db_type).like(pat),
+                        func.lower(MigrationHistory.target_db_type).like(pat),
+                    )
+                )
+
+            sf = (status_filter or "").strip().lower()
+            if sf == "all_correct":
+                stmt = stmt.where(
+                    MigrationHistory.failed_tables == 0,
+                    MigrationHistory.partial_tables == 0,
+                    MigrationHistory.total_tables > 0,
+                    MigrationHistory.status == "SUCCESS",
+                )
+            elif sf == "has_failures":
+                stmt = stmt.where(
+                    or_(
+                        MigrationHistory.failed_tables > 0,
+                        MigrationHistory.partial_tables > 0,
+                        MigrationHistory.status.in_(["FAILED", "PARTIAL", "INTERRUPTED"]),
+                    )
+                )
+
+            if date_from and date_from.strip():
+                d_from = _parse_iso_utc(date_from.strip()[:10] + "T00:00:00+00:00")
+                stmt = stmt.where(func.coalesce(MigrationHistory.finished_at, MigrationHistory.started_at) >= d_from)
+            if date_to and date_to.strip():
+                d_to = _parse_iso_utc(date_to.strip()[:10] + "T23:59:59.999999+00:00")
+                stmt = stmt.where(func.coalesce(MigrationHistory.finished_at, MigrationHistory.started_at) <= d_to)
+
+            stmt = stmt.order_by(
+                func.coalesce(MigrationHistory.finished_at, MigrationHistory.started_at).desc(),
+                MigrationHistory.started_at.desc(),
+            ).limit(int(limit))
+            rows = db.execute(stmt).scalars().all()
+            return [_migration_history_row_to_entry(r, include_results=False) for r in rows]
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        from sqlalchemy import select
+        from platform_db.models import MigrationHistory
+
+        try:
+            run_uuid = uuid.UUID(str(run_id))
+        except ValueError:
+            return None
+
+        with self.session_factory() as db:
+            row = db.execute(
+                select(MigrationHistory).where(
+                    MigrationHistory.id == run_uuid,
+                    MigrationHistory.user_id == self.user_uuid,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            return _migration_history_row_to_entry(row, include_results=True)
+
+    def delete_run(self, run_id: str) -> bool:
+        from sqlalchemy import select
+        from platform_db.models import MigrationHistory
+
+        try:
+            run_uuid = uuid.UUID(str(run_id))
+        except ValueError:
+            return False
+
+        with self.session_factory() as db:
+            try:
+                row = db.execute(
+                    select(MigrationHistory).where(
+                        MigrationHistory.id == run_uuid,
+                        MigrationHistory.user_id == self.user_uuid,
+                        MigrationHistory.mode == "MODE1",
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    return False
+                db.delete(row)
+                db.commit()
+                return True
+            except Exception:
+                db.rollback()
+                raise
+
+    def clear_all(self) -> int:
+        from sqlalchemy import delete
+        from platform_db.models import MigrationHistory
+
+        with self.session_factory() as db:
+            try:
+                res = db.execute(
+                    delete(MigrationHistory).where(
+                        MigrationHistory.user_id == self.user_uuid,
+                        MigrationHistory.mode == "MODE1",
+                    )
+                )
+                db.commit()
+                return int(res.rowcount or 0)
+            except Exception:
+                db.rollback()
+                raise
+
+    def compare_runs(self, run_id_a: str, run_id_b: str) -> dict[str, Any]:
+        from sqlalchemy import func, select
+        from platform_db.models import MigrationHistory
+
+        run_a = self.get_run(run_id_a)
+        run_b = self.get_run(run_id_b)
+        if run_a is None or run_b is None:
+            missing = run_id_a if run_a is None else run_id_b
+            raise KeyError(missing)
+
+        a_dt = _parse_iso_utc(run_a.get("ended_at") or run_a.get("started_at"))
+        b_dt = _parse_iso_utc(run_b.get("ended_at") or run_b.get("started_at"))
+        earlier, later = (run_b, run_a) if b_dt < a_dt else (run_a, run_b)
+
+        with self.session_factory() as db:
+            rows = (
+                db.execute(
+                    select(MigrationHistory)
+                    .where(
+                        MigrationHistory.user_id == self.user_uuid,
+                        MigrationHistory.mode == "MODE1",
+                        MigrationHistory.source_db_type == later["source"]["db_type"],
+                        func.lower(MigrationHistory.source_db_name) == later["source"]["database"].lower(),
+                        MigrationHistory.target_db_type == later["target"]["db_type"],
+                        func.lower(MigrationHistory.target_db_name) == later["target"]["database"].lower(),
+                    )
+                    .order_by(
+                        func.coalesce(MigrationHistory.finished_at, MigrationHistory.started_at).asc()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            trend = []
+            for r in rows:
+                entry = _migration_history_row_to_entry(r, include_results=False)
+                s = entry["summary"]
+                trend.append(
+                    {
+                        "run_id": entry["run_id"],
+                        "ended_at": entry["ended_at"],
+                        "run_type": entry["run_type"],
+                        "success_pct": s["success_pct"],
+                        "transferred_correctly": s["transferred_correctly"],
+                        "partially_transferred": s["partially_transferred"],
+                        "failed": s["failed"],
+                        "total_tables": s["total_tables"],
+                    }
+                )
+        return _compute_run_comparison(earlier, later, trend)
+
+
+def migrate_sqlite_history_to_postgres(
+    db: Any,
+    *,
+    owner_user_id: uuid.UUID | str,
+    sqlite_path: Path = DEFAULT_HISTORY_DB_PATH,
+) -> dict[str, int]:
+    """Safely migrate legacy local SQLite history.db rows into PostgreSQL migration_history.
+
+    - Assigns imported rows to the designated owner account.
+    - Strips hostnames, ports, credentials, and row data before writing.
+    - Idempotent: existing UUIDs are skipped rather than duplicated or overwritten.
+    """
+    from sqlalchemy import select
+    from audit.sanitizer import sanitize_error_message
+    from platform_db.models import MigrationHistory
+
+    src_path = Path(sqlite_path)
+    if not src_path.exists():
+        return {"imported": 0, "skipped": 0, "total": 0}
+
+    owner_uuid = owner_user_id if isinstance(owner_user_id, uuid.UUID) else uuid.UUID(str(owner_user_id))
+    sqlite_store = SQLiteHistoryAdapter(src_path)
+    runs = sqlite_store.list_runs(limit=5000)
+    if not runs:
+        return {"imported": 0, "skipped": 0, "total": 0}
+
+    imported = 0
+    skipped = 0
+    try:
+        for summary_run in runs:
+            raw_run_id = str(summary_run["run_id"])
+            try:
+                run_uuid = uuid.UUID(raw_run_id)
+            except ValueError:
+                run_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"dmv-legacy:{owner_uuid}:{raw_run_id}")
+
+            exists = db.execute(
+                select(MigrationHistory.id).where(MigrationHistory.id == run_uuid)
+            ).scalar_one_or_none()
+            if exists is not None:
+                skipped += 1
+                continue
+
+            full_run = sqlite_store.get_run(raw_run_id) or summary_run
+            raw_tables = [t for t in (full_run.get("results") or []) if isinstance(t, dict)]
+            safe_tables = [_sanitize_history_table_entry(t) for t in raw_tables]
+            s = full_run.get("summary") or {}
+            total_t = int(s.get("total_tables") or len(safe_tables))
+            correct_t = int(s.get("transferred_correctly") or 0)
+            partial_t = int(s.get("partially_transferred") or 0)
+            failed_t = int(s.get("failed") or 0)
+            rows_proc = sum(int(t.get("source_rows") or 0) for t in safe_tables)
+
+            if failed_t == 0 and partial_t == 0:
+                status = "SUCCESS"
+            elif correct_t == 0 and partial_t == 0 and failed_t > 0:
+                status = "FAILED"
+            else:
+                status = "PARTIAL"
+
+            err_summary = sanitize_error_message(
+                "; ".join(
+                    f"{t['table_name']}: {t['error_message']}"
+                    for t in safe_tables
+                    if t.get("error_message")
+                )
+                or None,
+                max_length=500,
+            )
+            started_dt = _parse_iso_utc(full_run.get("started_at"))
+            ended_dt = _parse_iso_utc(full_run.get("ended_at") or started_dt)
+            dur_ms = int(round(float(full_run.get("duration_seconds") or 0.0) * 1000))
+
+            row = MigrationHistory(
+                id=run_uuid,
+                user_id=owner_uuid,
+                run_type=_db_run_type_from_label(full_run.get("run_type")),
+                mode="MODE1",
+                source_db_type=str((full_run.get("source") or {}).get("db_type") or "")[:32],
+                target_db_type=str((full_run.get("target") or {}).get("db_type") or "")[:32],
+                source_db_name=str((full_run.get("source") or {}).get("database") or "")[:128],
+                target_db_name=str((full_run.get("target") or {}).get("database") or "")[:128],
+                same_server=bool(full_run.get("same_server")),
+                created_by_app=bool((full_run.get("target") or {}).get("created_by_app")),
+                status=status,
+                total_tables=total_t,
+                correct_tables=correct_t,
+                partial_tables=partial_t,
+                failed_tables=failed_t,
+                rows_processed=rows_proc,
+                started_at=started_dt,
+                finished_at=ended_dt,
+                duration_ms=dur_ms,
+                error_summary=err_summary,
+                extra_target_tables=[str(x) for x in (full_run.get("extra_target_tables") or [])],
+                table_results=safe_tables,
+            )
+            db.add(row)
+            imported += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return {"imported": imported, "skipped": skipped, "total": len(runs)}
