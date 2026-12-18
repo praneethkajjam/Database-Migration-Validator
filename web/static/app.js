@@ -3005,7 +3005,7 @@
       els.profileCurrentEmail.textContent = state.authUser.email || "";
     }
     if (els.profileAccountSummary) {
-      els.profileAccountSummary.textContent = `Signed in as ${state.authUser.display_name} (${state.authUser.email})`;
+      els.profileAccountSummary.textContent = `Signed in as ${state.authUser.display_name} (${state.authUser.email}) — Role: ${state.authUser.role || "USER"}`;
     }
     setAuthFeedback(els.profileNameFeedback, "");
     setAuthFeedback(els.profileEmailFeedback, "");

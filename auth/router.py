@@ -127,6 +127,7 @@ class ResetPasswordPayload(BaseModel):
 
 class UpdateProfilePayload(BaseModel):
     display_name: str
+    role: str | None = None
     csrf_token: str | None = None
 
 
@@ -350,6 +351,8 @@ def api_update_profile(
     settings = get_settings()
     try:
         validate_csrf_for_request(request, session, settings, submitted_field_token=payload.csrf_token)
+        if payload.role is not None:
+            raise HTTPException(status_code=403, detail="Users cannot modify their own role.")
         return update_profile_display_name(
             db,
             user=user,

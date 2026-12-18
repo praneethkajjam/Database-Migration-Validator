@@ -401,6 +401,10 @@ def verify_email_token(
         settings=settings,
     )
     db.commit()
+
+    from auth.rbac import sync_owner_role
+
+    sync_owner_role(db, settings)
     return {"ok": True, "message": "Your email address has been verified. You can now log in."}
 
 
@@ -551,6 +555,11 @@ def login_user(
 
     RATE_LIMITER.clear_failed_logins(norm_email)
     now = utcnow()
+
+    from auth.rbac import sync_owner_role
+
+    sync_owner_role(db, settings)
+    db.refresh(user)
 
     # Rotate any previous session associated with the cookie on this browser.
     prev_raw = request.cookies.get(SESSION_COOKIE_NAME)

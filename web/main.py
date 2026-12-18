@@ -68,7 +68,9 @@ from platform_db.config import (  # noqa: E402
     safe_startup_summary,
     validate_startup_configuration,
 )
-from platform_db.database import check_platform_db_health  # noqa: E402
+from platform_db.database import check_platform_db_health, get_session_factory  # noqa: E402
+from auth.admin_router import router as admin_router  # noqa: E402
+from auth.rbac import ROLE_ADMIN, ROLE_OWNER, assert_owns_resource, sync_owner_role  # noqa: E402
 from auth.router import router as auth_router  # noqa: E402
 from auth.service import (  # noqa: E402
     CSRF_COOKIE_NAME,
@@ -127,6 +129,15 @@ _DEMO_OR_MODE_SHARED_READS = {
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
     validate_startup_configuration()
+    settings = get_settings()
+    if settings.has_platform_db and settings.owner_email:
+        factory = get_session_factory()
+        if factory is not None:
+            try:
+                with factory() as db:
+                    sync_owner_role(db, settings)
+            except Exception as exc:
+                logger.warning("Skipping OWNER_EMAIL sync during startup: %s", type(exc).__name__)
     yield
 
 
@@ -138,6 +149,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -815,6 +827,7 @@ def _start_migration_job(
     req: MigrateRequest,
     retry_failed_only: bool,
     background_tasks: BackgroundTasks,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     src_cfg, tgt_cfg = _resolve_configs(req.source, req.target)
 
@@ -886,6 +899,7 @@ def _start_migration_job(
     job_id = str(uuid.uuid4())
     job_record = {
         "job_id": job_id,
+        "owner_user_id": owner_user_id,
         "status": "running",
         "migrate_step": "migrating",
         "retry_failed_only": retry_failed_only,
@@ -1145,6 +1159,17 @@ def serve_protected_page(request: Request) -> Response:
     return _serve_spa(request)
 
 
+@app.get("/admin")
+def serve_admin_page(request: Request) -> Response:
+    """Protect admin route: redirect to /login if unauthenticated, 403 if not ADMIN/OWNER."""
+    _, user = resolve_session_and_user(request, slide_expiry=False)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=302)
+    if user.role not in {ROLE_ADMIN, ROLE_OWNER}:
+        raise HTTPException(status_code=403, detail="Administrator privileges required.")
+    return _serve_spa(request)
+
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
     """Return app status and platform database connectivity without exposing connection details."""
@@ -1313,20 +1338,35 @@ def test_connection(payload: ConnectionPayload) -> dict[str, Any]:
 
 @app.post("/api/migrate")
 def start_migration(
-    req: MigrateRequest, background_tasks: BackgroundTasks
+    req: MigrateRequest, background_tasks: BackgroundTasks, request: Request
 ) -> dict[str, Any]:
     """Start migration as a background task and return its job_id."""
-    return _start_migration_job(req, retry_failed_only=False, background_tasks=background_tasks)
+    _, user = resolve_session_and_user(request, slide_expiry=False)
+    return _start_migration_job(
+        req,
+        retry_failed_only=False,
+        background_tasks=background_tasks,
+        owner_user_id=str(user.id) if user is not None else None,
+    )
 
 
 @app.get("/api/migrate/{job_id}")
-def get_migration_progress(job_id: str) -> dict[str, Any]:
-    """Return live progress for a migration or retry background job."""
+def get_migration_progress(job_id: str, request: Request) -> dict[str, Any]:
+    """Return live progress for a migration or retry background job (enforcing ownership)."""
     with STATE.lock:
         job = STATE.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
-        return dict(job)
+        snapshot = dict(job)
+
+    if not snapshot.get("is_demo") and snapshot.get("owner_user_id"):
+        _, user = resolve_session_and_user(request, slide_expiry=False)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        assert_owns_resource(user, snapshot["owner_user_id"])
+
+    snapshot.pop("owner_user_id", None)
+    return snapshot
 
 
 @app.post("/api/mode")
@@ -1729,10 +1769,16 @@ def validate_demo_only() -> dict[str, Any]:
 
 @app.post("/api/retry-failed")
 def retry_failed(
-    req: MigrateRequest, background_tasks: BackgroundTasks
+    req: MigrateRequest, background_tasks: BackgroundTasks, request: Request
 ) -> dict[str, Any]:
     """Re-migrate only tables that failed in the previous migration run."""
-    return _start_migration_job(req, retry_failed_only=True, background_tasks=background_tasks)
+    _, user = resolve_session_and_user(request, slide_expiry=False)
+    return _start_migration_job(
+        req,
+        retry_failed_only=True,
+        background_tasks=background_tasks,
+        owner_user_id=str(user.id) if user is not None else None,
+    )
 
 
 @app.get("/api/results")
