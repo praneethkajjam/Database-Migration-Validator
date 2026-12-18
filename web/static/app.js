@@ -48,6 +48,13 @@
     adminActPage: 1,
     adminActTotalPages: 1,
     adminFilterTimer: null,
+    userTab: "overview",
+    userMigPage: 1,
+    userMigTotalPages: 1,
+    userActPage: 1,
+    userActTotalPages: 1,
+    userSelectedMigId: "",
+    userFilterTimer: null,
   };
 
   function getCookieValue(name) {
@@ -296,8 +303,76 @@
     navUserDisplayName: document.getElementById("nav-user-display-name"),
     userMenuDropdown: document.getElementById("user-menu-dropdown"),
     btnNavProfile: document.getElementById("btn-nav-profile"),
+    btnNavUserDashboard: document.getElementById("btn-nav-user-dashboard"),
     btnNavAdmin: document.getElementById("btn-nav-admin"),
     btnNavLogout: document.getElementById("btn-nav-logout"),
+    userView: document.getElementById("user-view"),
+    userSidebarEmail: document.getElementById("user-sidebar-email"),
+    userRoleBadge: document.getElementById("user-role-badge"),
+    userNavOverview: document.getElementById("user-nav-overview"),
+    userNavProfile: document.getElementById("user-nav-profile"),
+    userNavMigrations: document.getElementById("user-nav-migrations"),
+    userNavValidation: document.getElementById("user-nav-validation"),
+    userNavActivity: document.getElementById("user-nav-activity"),
+    btnUserRefresh: document.getElementById("btn-user-refresh"),
+    btnUserBack: document.getElementById("btn-user-back"),
+    userLoading: document.getElementById("user-loading"),
+    userAlert: document.getElementById("user-alert"),
+    userPanelOverview: document.getElementById("user-panel-overview"),
+    userPanelProfile: document.getElementById("user-panel-profile"),
+    userPanelMigrations: document.getElementById("user-panel-migrations"),
+    userPanelValidation: document.getElementById("user-panel-validation"),
+    userPanelActivity: document.getElementById("user-panel-activity"),
+    userStatTotalMigrations: document.getElementById("user-stat-total-migrations"),
+    userStatSuccessMigrations: document.getElementById("user-stat-success-migrations"),
+    userStatFailedMigrations: document.getElementById("user-stat-failed-migrations"),
+    userStatTablesProcessed: document.getElementById("user-stat-tables-processed"),
+    btnUserGotoMigrations: document.getElementById("btn-user-goto-migrations"),
+    btnUserGotoActivity: document.getElementById("btn-user-goto-activity"),
+    userRecentMigsEmpty: document.getElementById("user-recent-migs-empty"),
+    userRecentMigsTbody: document.getElementById("user-recent-migs-tbody"),
+    userRecentActEmpty: document.getElementById("user-recent-act-empty"),
+    userRecentActTbody: document.getElementById("user-recent-act-tbody"),
+    btnUserOpenSecurity: document.getElementById("btn-user-open-security"),
+    userProfName: document.getElementById("user-prof-name"),
+    userProfEmail: document.getElementById("user-prof-email"),
+    userProfRole: document.getElementById("user-prof-role"),
+    userProfStatus: document.getElementById("user-prof-status"),
+    userProfCreated: document.getElementById("user-prof-created"),
+    userDashProfileFeedback: document.getElementById("user-dash-profile-feedback"),
+    formUserDashProfile: document.getElementById("form-user-dash-profile"),
+    userDashDisplayName: document.getElementById("user-dash-display-name"),
+    userMigSearch: document.getElementById("user-mig-search"),
+    userMigStatus: document.getElementById("user-mig-status"),
+    userMigSort: document.getElementById("user-mig-sort"),
+    btnUserMigReset: document.getElementById("btn-user-mig-reset"),
+    userMigEmpty: document.getElementById("user-mig-empty"),
+    userMigTbody: document.getElementById("user-mig-tbody"),
+    btnUserMigPrev: document.getElementById("btn-user-mig-prev"),
+    userMigPageInfo: document.getElementById("user-mig-page-info"),
+    btnUserMigNext: document.getElementById("btn-user-mig-next"),
+    userValMigSelect: document.getElementById("user-val-mig-select"),
+    btnUserValLoad: document.getElementById("btn-user-val-load"),
+    userValEmpty: document.getElementById("user-val-empty"),
+    userValContent: document.getElementById("user-val-content"),
+    userValOverall: document.getElementById("user-val-overall"),
+    userValCorrect: document.getElementById("user-val-correct"),
+    userValPartial: document.getElementById("user-val-partial"),
+    userValFailed: document.getElementById("user-val-failed"),
+    userValPct: document.getElementById("user-val-pct"),
+    userValTablesEmpty: document.getElementById("user-val-tables-empty"),
+    userValTbody: document.getElementById("user-val-tbody"),
+    userActSearch: document.getElementById("user-act-search"),
+    userActCategory: document.getElementById("user-act-category"),
+    userActStatus: document.getElementById("user-act-status"),
+    userActFrom: document.getElementById("user-act-from"),
+    userActTo: document.getElementById("user-act-to"),
+    btnUserActReset: document.getElementById("btn-user-act-reset"),
+    userActEmpty: document.getElementById("user-act-empty"),
+    userActTbody: document.getElementById("user-act-tbody"),
+    btnUserActPrev: document.getElementById("btn-user-act-prev"),
+    userActPageInfo: document.getElementById("user-act-page-info"),
+    btnUserActNext: document.getElementById("btn-user-act-next"),
     adminView: document.getElementById("admin-view"),
     adminRoleBadge: document.getElementById("admin-role-badge"),
     adminSidebarUser: document.getElementById("admin-sidebar-user"),
@@ -731,6 +806,7 @@
     updateMode1TabsVisibility();
     syncServerMode("landing");
     if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.userView) els.userView.classList.add("hidden");
     if (els.adminView) els.adminView.classList.add("hidden");
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
@@ -747,6 +823,7 @@
     }
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.userView) els.userView.classList.add("hidden");
     if (els.adminView) els.adminView.classList.add("hidden");
     state.activeAuthView = null;
 
@@ -2381,6 +2458,7 @@
     resetMode2Forms();
     initThemeControls();
     initAuthControls();
+    initUserDashboardControls();
     initAdminControls();
     await refreshAuthState();
     updateHeaderState();
@@ -3053,6 +3131,7 @@
     state.mode = null;
     state.activeAuthView = viewName;
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    if (els.userView) els.userView.classList.add("hidden");
     if (els.adminView) els.adminView.classList.add("hidden");
     els.landingView.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
@@ -3202,6 +3281,12 @@
       } else {
         showAuthView("login");
       }
+    } else if (route === "dashboard") {
+      if (state.authUser) {
+        await showUserDashboard("overview");
+      } else {
+        showAuthView("login");
+      }
     } else if (route === "admin") {
       if (state.authUser && (state.authUser.role === "ADMIN" || state.authUser.role === "OWNER")) {
         await showAdminDashboard("overview");
@@ -3304,6 +3389,9 @@
     }
 
     if (els.btnNavProfile) els.btnNavProfile.addEventListener("click", () => showAuthView("profile"));
+    if (els.btnNavUserDashboard) {
+      els.btnNavUserDashboard.addEventListener("click", () => showUserDashboard("overview"));
+    }
     if (els.btnNavAdmin) els.btnNavAdmin.addEventListener("click", () => showAdminDashboard("overview"));
     if (els.btnProfileBack) els.btnProfileBack.addEventListener("click", switchToLanding);
     if (els.btnGotoForgot) els.btnGotoForgot.addEventListener("click", () => showAuthView("forgot-password"));
@@ -3684,6 +3772,7 @@
     state.activeAuthView = "admin";
     if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.userView) els.userView.classList.add("hidden");
     els.landingView.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
     if (els.userMenuDropdown) {
@@ -4343,6 +4432,511 @@
         }
         setAuthFeedback(els.adminAdminsFeedback, `Appointed ${data.user.email} as ADMIN.`, true);
         await loadOwnerAdmins();
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 7: User Dashboard UI (Authenticated Users — Personal Data Only)
+  // ---------------------------------------------------------------------------
+
+  function setUserLoading(loading) {
+    if (els.userLoading) {
+      els.userLoading.classList.toggle("hidden", !loading);
+    }
+  }
+
+  function setUserAlert(msg) {
+    if (!els.userAlert) return;
+    if (!msg) {
+      els.userAlert.classList.add("hidden");
+      els.userAlert.textContent = "";
+      return;
+    }
+    els.userAlert.textContent = msg;
+    els.userAlert.classList.remove("hidden");
+  }
+
+  function renderMigrationStatusLabel(statusRaw) {
+    const s = String(statusRaw || "").toUpperCase();
+    const map = {
+      SUCCESS: "Completed",
+      PARTIAL: "Partial",
+      FAILED: "Failed",
+      RUNNING: "Running",
+      INTERRUPTED: "Interrupted",
+    };
+    const cls =
+      s === "SUCCESS"
+        ? "badge-correct"
+        : s === "FAILED"
+        ? "badge-failed"
+        : "badge-partial";
+    return `<span class="status-pill ${cls}">${escapeHtml(map[s] || s)}</span>`;
+  }
+
+  async function showUserDashboard(tab = "overview") {
+    if (!state.authUser) {
+      showAuthView("login");
+      return;
+    }
+    stopPolling();
+    setBusy(false);
+    state.mode = null;
+    state.activeAuthView = "dashboard";
+    if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.adminView) els.adminView.classList.add("hidden");
+    els.landingView.classList.add("hidden");
+    els.workspaceView.classList.add("hidden");
+    if (els.userMenuDropdown) {
+      els.userMenuDropdown.classList.add("hidden");
+      if (els.btnUserMenu) els.btnUserMenu.setAttribute("aria-expanded", "false");
+    }
+    if (els.userView) els.userView.classList.remove("hidden");
+    if (els.userSidebarEmail) els.userSidebarEmail.textContent = state.authUser.email || "";
+    if (els.userRoleBadge) els.userRoleBadge.textContent = state.authUser.role || "USER";
+    updateHeaderState();
+    await switchUserTab(tab);
+  }
+
+  async function switchUserTab(tabName) {
+    const targetTab = tabName || "overview";
+    state.userTab = targetTab;
+    setUserAlert("");
+
+    const navButtons = [
+      els.userNavOverview,
+      els.userNavProfile,
+      els.userNavMigrations,
+      els.userNavValidation,
+      els.userNavActivity,
+    ].filter(Boolean);
+    navButtons.forEach((btn) => {
+      const isMatch = btn.getAttribute("data-user-tab") === targetTab;
+      btn.classList.toggle("active", isMatch);
+      if (isMatch) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+
+    const panelMap = {
+      overview: els.userPanelOverview,
+      profile: els.userPanelProfile,
+      migrations: els.userPanelMigrations,
+      validation: els.userPanelValidation,
+      activity: els.userPanelActivity,
+    };
+    Object.entries(panelMap).forEach(([key, sec]) => {
+      if (sec) sec.classList.toggle("hidden", key !== targetTab);
+    });
+
+    if (targetTab === "overview") await loadUserOverview();
+    else if (targetTab === "profile") await loadUserProfile();
+    else if (targetTab === "migrations") await loadUserMigrations();
+    else if (targetTab === "validation") await loadUserValidationTab(state.userSelectedMigId);
+    else if (targetTab === "activity") await loadUserActivities();
+  }
+
+  async function loadUserOverview() {
+    setUserLoading(true);
+    setUserAlert("");
+    try {
+      const res = await fetch("/api/user/dashboard");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load dashboard overview.");
+      const s = data.summary || {};
+      if (els.userStatTotalMigrations) els.userStatTotalMigrations.textContent = String(s.total_migrations ?? 0);
+      if (els.userStatSuccessMigrations) els.userStatSuccessMigrations.textContent = String(s.successful_migrations ?? 0);
+      if (els.userStatFailedMigrations) els.userStatFailedMigrations.textContent = String(s.failed_migrations ?? 0);
+      if (els.userStatTablesProcessed) els.userStatTablesProcessed.textContent = String(s.total_tables_processed ?? 0);
+
+      const recentMigs = data.recent_migrations || [];
+      if (els.userRecentMigsEmpty) els.userRecentMigsEmpty.classList.toggle("hidden", recentMigs.length > 0);
+      if (els.userRecentMigsTbody) {
+        els.userRecentMigsTbody.innerHTML = "";
+        recentMigs.forEach((m) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(m.source_db_type)} → ${escapeHtml(m.target_db_type)}</td>
+            <td>${escapeHtml(formatIsoShort(m.started_at))}</td>
+            <td>${renderMigrationStatusLabel(m.status)}</td>
+            <td class="num">${escapeHtml(String(m.total_tables ?? 0))}</td>
+            <td class="num">${escapeHtml(formatDurationMs(m.duration_ms))}</td>
+            <td><button type="button" class="btn btn-xs btn-outline btn-user-mig-val" data-id="${escapeHtml(m.id)}">Validation</button></td>
+          `;
+          els.userRecentMigsTbody.appendChild(tr);
+        });
+        els.userRecentMigsTbody.querySelectorAll(".btn-user-mig-val").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            state.userSelectedMigId = btn.getAttribute("data-id") || "";
+            await switchUserTab("validation");
+          });
+        });
+      }
+
+      const recentActs = data.recent_activities || [];
+      if (els.userRecentActEmpty) els.userRecentActEmpty.classList.toggle("hidden", recentActs.length > 0);
+      if (els.userRecentActTbody) {
+        els.userRecentActTbody.innerHTML = "";
+        recentActs.forEach((a) => {
+          const dialects = [a.source_db_type, a.target_db_type].filter(Boolean).join(" → ") || "—";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(formatIsoShort(a.created_at))}</td>
+            <td><code>${escapeHtml(a.event_type)}</code><br/><span class="muted-small">${escapeHtml(a.action_description)}</span></td>
+            <td>${escapeHtml(dialects)}</td>
+            <td>${renderAdminStatusBadge(a.status)}</td>
+            <td class="num">${escapeHtml(formatDurationMs(a.duration_ms))}</td>
+          `;
+          els.userRecentActTbody.appendChild(tr);
+        });
+      }
+    } catch (err) {
+      setUserAlert(err.message);
+    } finally {
+      setUserLoading(false);
+    }
+  }
+
+  async function loadUserProfile() {
+    setUserLoading(true);
+    setUserAlert("");
+    setAuthFeedback(els.userDashProfileFeedback, "");
+    try {
+      const res = await fetch("/api/user/profile");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load profile.");
+      const p = data.profile || {};
+      if (els.userProfName) els.userProfName.textContent = p.display_name || "—";
+      if (els.userProfEmail) els.userProfEmail.textContent = p.email || "—";
+      if (els.userProfRole) els.userProfRole.textContent = p.role || "USER";
+      if (els.userProfStatus) els.userProfStatus.textContent = p.is_active ? "Active" : "Inactive";
+      if (els.userProfCreated) els.userProfCreated.textContent = formatIsoShort(p.created_at);
+      if (els.userDashDisplayName) els.userDashDisplayName.value = p.display_name || "";
+    } catch (err) {
+      setUserAlert(err.message);
+    } finally {
+      setUserLoading(false);
+    }
+  }
+
+  async function loadUserMigrations() {
+    setUserLoading(true);
+    setUserAlert("");
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(state.userMigPage));
+      qs.set("page_size", "20");
+      if (els.userMigSearch && els.userMigSearch.value.trim()) qs.set("search", els.userMigSearch.value.trim());
+      if (els.userMigStatus && els.userMigStatus.value) qs.set("status", els.userMigStatus.value);
+      if (els.userMigSort && els.userMigSort.value) qs.set("sort", els.userMigSort.value);
+
+      const res = await fetch(`/api/user/migrations?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load migration history.");
+
+      const rows = data.migrations || [];
+      state.userMigTotalPages = data.total_pages || 1;
+      if (els.userMigEmpty) els.userMigEmpty.classList.toggle("hidden", rows.length > 0);
+      if (els.userMigPageInfo) {
+        els.userMigPageInfo.textContent = `Page ${data.page || 1} of ${state.userMigTotalPages} (${data.total ?? rows.length} total)`;
+      }
+      if (els.btnUserMigPrev) els.btnUserMigPrev.disabled = (data.page || 1) <= 1;
+      if (els.btnUserMigNext) els.btnUserMigNext.disabled = (data.page || 1) >= state.userMigTotalPages;
+
+      if (els.userMigTbody) {
+        els.userMigTbody.innerHTML = "";
+        rows.forEach((m) => {
+          const shortId = String(m.id || "").slice(0, 8);
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td title="${escapeHtml(m.id)}"><code>${escapeHtml(shortId)}</code></td>
+            <td>${escapeHtml(m.source_db_type)} → ${escapeHtml(m.target_db_type)}</td>
+            <td>${escapeHtml(formatIsoShort(m.started_at))}</td>
+            <td>${renderMigrationStatusLabel(m.status)}</td>
+            <td class="num">${escapeHtml(formatDurationMs(m.duration_ms))}</td>
+            <td class="num">${escapeHtml(String(m.total_tables ?? 0))}</td>
+            <td class="num">${escapeHtml(String(m.rows_processed ?? 0))}</td>
+            <td>${renderAdminStatusBadge(m.validation_status || m.status)}</td>
+            <td><button type="button" class="btn btn-xs btn-outline btn-user-mig-inspect" data-id="${escapeHtml(m.id)}">Details</button></td>
+          `;
+          els.userMigTbody.appendChild(tr);
+        });
+        els.userMigTbody.querySelectorAll(".btn-user-mig-inspect").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            state.userSelectedMigId = btn.getAttribute("data-id") || "";
+            await switchUserTab("validation");
+          });
+        });
+      }
+    } catch (err) {
+      setUserAlert(err.message);
+    } finally {
+      setUserLoading(false);
+    }
+  }
+
+  async function loadUserValidationTab(preselectId = "") {
+    setUserLoading(true);
+    setUserAlert("");
+    try {
+      const listRes = await fetch("/api/user/migrations?page=1&page_size=50&sort=desc");
+      const listData = await listRes.json().catch(() => ({}));
+      if (!listRes.ok) throw new Error(listData.detail || "Unable to load migrations.");
+
+      const migrations = listData.migrations || [];
+      if (els.userValMigSelect) {
+        els.userValMigSelect.innerHTML = '<option value="">Select a migration run...</option>';
+        migrations.forEach((m) => {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = `${m.source_db_type} → ${m.target_db_type} (${m.status}) — ${formatIsoShort(m.started_at)}`;
+          els.userValMigSelect.appendChild(opt);
+        });
+        const chosen = preselectId || (migrations[0] ? migrations[0].id : "");
+        els.userValMigSelect.value = chosen;
+        state.userSelectedMigId = chosen;
+      }
+
+      if (!state.userSelectedMigId) {
+        if (els.userValEmpty) els.userValEmpty.classList.remove("hidden");
+        if (els.userValContent) els.userValContent.classList.add("hidden");
+        return;
+      }
+
+      const valRes = await fetch(`/api/user/migrations/${encodeURIComponent(state.userSelectedMigId)}/validation`);
+      const valData = await valRes.json().catch(() => ({}));
+      if (!valRes.ok) throw new Error(valData.detail || "Failed to load validation details.");
+
+      const v = valData.validation || {};
+      if (els.userValEmpty) els.userValEmpty.classList.add("hidden");
+      if (els.userValContent) els.userValContent.classList.remove("hidden");
+      if (els.userValOverall) els.userValOverall.textContent = String(v.overall_status || "—");
+      if (els.userValCorrect) els.userValCorrect.textContent = String(v.correct_tables ?? 0);
+      if (els.userValPartial) els.userValPartial.textContent = String(v.partial_tables ?? 0);
+      if (els.userValFailed) els.userValFailed.textContent = String(v.failed_tables ?? 0);
+      if (els.userValPct) els.userValPct.textContent = `${v.success_pct ?? 0}%`;
+
+      const tables = v.tables || [];
+      if (els.userValTablesEmpty) els.userValTablesEmpty.classList.toggle("hidden", tables.length > 0);
+      if (els.userValTbody) {
+        els.userValTbody.innerHTML = "";
+        tables.forEach((t) => {
+          const schemaNote = [t.schema_status, t.type_compatibility].filter(Boolean).join(" · ") || "—";
+          const errNote = [t.mismatch_summary, t.error_summary].filter(Boolean).join(" — ") || "None";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(t.table_name)}</strong></td>
+            <td>${renderAdminStatusBadge(t.status)}</td>
+            <td class="num">${escapeHtml(t.source_rows ?? "—")}</td>
+            <td class="num">${escapeHtml(t.target_rows ?? "—")}</td>
+            <td>${escapeHtml(schemaNote)}</td>
+            <td>${escapeHtml(errNote)}</td>
+          `;
+          els.userValTbody.appendChild(tr);
+        });
+      }
+    } catch (err) {
+      setUserAlert(err.message);
+    } finally {
+      setUserLoading(false);
+    }
+  }
+
+  async function loadUserActivities() {
+    setUserLoading(true);
+    setUserAlert("");
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(state.userActPage));
+      qs.set("page_size", "20");
+      if (els.userActCategory && els.userActCategory.value) qs.set("category", els.userActCategory.value);
+      if (els.userActSearch && els.userActSearch.value.trim()) qs.set("search", els.userActSearch.value.trim());
+      if (els.userActStatus && els.userActStatus.value) qs.set("status", els.userActStatus.value);
+      if (els.userActFrom && els.userActFrom.value) qs.set("date_from", els.userActFrom.value);
+      if (els.userActTo && els.userActTo.value) qs.set("date_to", els.userActTo.value);
+
+      const res = await fetch(`/api/user/activity?${qs.toString()}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to load database operations.");
+
+      const items = data.items || [];
+      state.userActTotalPages = data.total_pages || 1;
+      if (els.userActEmpty) els.userActEmpty.classList.toggle("hidden", items.length > 0);
+      if (els.userActPageInfo) {
+        els.userActPageInfo.textContent = `Page ${data.page || 1} of ${state.userActTotalPages} (${data.total ?? items.length} total)`;
+      }
+      if (els.btnUserActPrev) els.btnUserActPrev.disabled = (data.page || 1) <= 1;
+      if (els.btnUserActNext) els.btnUserActNext.disabled = (data.page || 1) >= state.userActTotalPages;
+
+      if (els.userActTbody) {
+        els.userActTbody.innerHTML = "";
+        items.forEach((a) => {
+          const dialects = [a.source_db_type, a.target_db_type].filter(Boolean).join(" → ") || "—";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeHtml(formatIsoShort(a.created_at))}</td>
+            <td><code>${escapeHtml(a.event_type)}</code></td>
+            <td>${escapeHtml(a.action_description)}</td>
+            <td>${escapeHtml(dialects)}</td>
+            <td>${renderAdminStatusBadge(a.status)}</td>
+            <td class="num">${escapeHtml(formatDurationMs(a.duration_ms))}</td>
+            <td>${escapeHtml(a.error_summary || "—")}</td>
+          `;
+          els.userActTbody.appendChild(tr);
+        });
+      }
+    } catch (err) {
+      setUserAlert(err.message);
+    } finally {
+      setUserLoading(false);
+    }
+  }
+
+  function scheduleUserFilter(fn) {
+    if (state.userFilterTimer) clearTimeout(state.userFilterTimer);
+    state.userFilterTimer = setTimeout(fn, 220);
+  }
+
+  function initUserDashboardControls() {
+    [
+      els.userNavOverview,
+      els.userNavProfile,
+      els.userNavMigrations,
+      els.userNavValidation,
+      els.userNavActivity,
+    ]
+      .filter(Boolean)
+      .forEach((btn) => {
+        btn.addEventListener("click", () => switchUserTab(btn.getAttribute("data-user-tab")));
+      });
+
+    if (els.btnUserBack) els.btnUserBack.addEventListener("click", switchToLanding);
+    if (els.btnUserRefresh) els.btnUserRefresh.addEventListener("click", () => switchUserTab(state.userTab));
+    if (els.btnUserGotoMigrations) els.btnUserGotoMigrations.addEventListener("click", () => switchUserTab("migrations"));
+    if (els.btnUserGotoActivity) els.btnUserGotoActivity.addEventListener("click", () => switchUserTab("activity"));
+    if (els.btnUserOpenSecurity) els.btnUserOpenSecurity.addEventListener("click", () => showAuthView("profile"));
+
+    if (els.formUserDashProfile) {
+      els.formUserDashProfile.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.userDashProfileFeedback, "");
+        try {
+          const res = await fetch("/api/user/profile", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              display_name: (els.userDashDisplayName.value || "").trim(),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.userDashProfileFeedback, data.detail || "Could not update profile.", false);
+            return;
+          }
+          if (data.profile) {
+            state.authUser = { ...state.authUser, ...data.profile };
+          }
+          updateAuthNav();
+          await loadUserProfile();
+          setAuthFeedback(els.userDashProfileFeedback, data.message || "Profile updated.", true);
+        } catch (_err) {
+          setAuthFeedback(els.userDashProfileFeedback, "Unable to update profile right now.", false);
+        }
+      });
+    }
+
+    // Migrations filters & pagination
+    if (els.userMigSearch) {
+      els.userMigSearch.addEventListener("input", () => {
+        state.userMigPage = 1;
+        scheduleUserFilter(loadUserMigrations);
+      });
+    }
+    [els.userMigStatus, els.userMigSort].filter(Boolean).forEach((el) => {
+      el.addEventListener("change", () => {
+        state.userMigPage = 1;
+        loadUserMigrations();
+      });
+    });
+    if (els.btnUserMigReset) {
+      els.btnUserMigReset.addEventListener("click", () => {
+        if (els.userMigSearch) els.userMigSearch.value = "";
+        if (els.userMigStatus) els.userMigStatus.value = "";
+        if (els.userMigSort) els.userMigSort.value = "desc";
+        state.userMigPage = 1;
+        loadUserMigrations();
+      });
+    }
+    if (els.btnUserMigPrev) {
+      els.btnUserMigPrev.addEventListener("click", () => {
+        if (state.userMigPage > 1) {
+          state.userMigPage -= 1;
+          loadUserMigrations();
+        }
+      });
+    }
+    if (els.btnUserMigNext) {
+      els.btnUserMigNext.addEventListener("click", () => {
+        if (state.userMigPage < state.userMigTotalPages) {
+          state.userMigPage += 1;
+          loadUserMigrations();
+        }
+      });
+    }
+
+    if (els.btnUserValLoad) {
+      els.btnUserValLoad.addEventListener("click", () => {
+        const chosen = els.userValMigSelect ? els.userValMigSelect.value : "";
+        loadUserValidationTab(chosen);
+      });
+    }
+    if (els.userValMigSelect) {
+      els.userValMigSelect.addEventListener("change", () => {
+        loadUserValidationTab(els.userValMigSelect.value);
+      });
+    }
+
+    // Activity filters & pagination
+    if (els.userActSearch) {
+      els.userActSearch.addEventListener("input", () => {
+        state.userActPage = 1;
+        scheduleUserFilter(loadUserActivities);
+      });
+    }
+    [els.userActCategory, els.userActStatus, els.userActFrom, els.userActTo]
+      .filter(Boolean)
+      .forEach((el) => {
+        el.addEventListener("change", () => {
+          state.userActPage = 1;
+          loadUserActivities();
+        });
+      });
+    if (els.btnUserActReset) {
+      els.btnUserActReset.addEventListener("click", () => {
+        if (els.userActSearch) els.userActSearch.value = "";
+        if (els.userActCategory) els.userActCategory.value = "database";
+        if (els.userActStatus) els.userActStatus.value = "";
+        if (els.userActFrom) els.userActFrom.value = "";
+        if (els.userActTo) els.userActTo.value = "";
+        state.userActPage = 1;
+        loadUserActivities();
+      });
+    }
+    if (els.btnUserActPrev) {
+      els.btnUserActPrev.addEventListener("click", () => {
+        if (state.userActPage > 1) {
+          state.userActPage -= 1;
+          loadUserActivities();
+        }
+      });
+    }
+    if (els.btnUserActNext) {
+      els.btnUserActNext.addEventListener("click", () => {
+        if (state.userActPage < state.userActTotalPages) {
+          state.userActPage += 1;
+          loadUserActivities();
+        }
       });
     }
   }

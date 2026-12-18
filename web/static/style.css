@@ -2536,3 +2536,9 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+#user-panel-overview .card + .card,
+#user-panel-profile .card + .card,
+#user-val-content .card {
+  margin-top: 12px;
+}

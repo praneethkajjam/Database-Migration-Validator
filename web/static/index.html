@@ -22,7 +22,7 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261218d" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218e" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -52,6 +52,7 @@
           <span aria-hidden="true">▾</span>
         </button>
         <div id="user-menu-dropdown" class="user-menu-dropdown hidden" role="menu">
+          <button type="button" id="btn-nav-user-dashboard" class="user-menu-item" role="menuitem">My Dashboard</button>
           <button type="button" id="btn-nav-admin" class="user-menu-item hidden" role="menuitem">Admin Dashboard</button>
           <button type="button" id="btn-nav-profile" class="user-menu-item" role="menuitem">Profile</button>
           <button type="button" id="btn-nav-logout" class="user-menu-item user-menu-item-danger" role="menuitem">Log out</button>
@@ -353,6 +354,348 @@
         </section>
       </div>
     </section>
+  </div>
+
+  <!-- User Dashboard View (Authenticated users — strictly isolated personal workspace) -->
+  <div id="user-view" class="admin-view-wrap hidden">
+    <div class="admin-shell">
+      <aside class="admin-sidebar" aria-label="User dashboard navigation">
+        <div class="admin-sidebar-header">
+          <div>
+            <h2>User Dashboard</h2>
+            <p class="muted-small" id="user-sidebar-email"></p>
+          </div>
+          <span id="user-role-badge" class="mode-pill">USER</span>
+        </div>
+
+        <nav class="admin-nav-list" aria-label="User dashboard sections">
+          <button type="button" id="user-nav-overview" class="admin-nav-item active" data-user-tab="overview" aria-current="page">Overview</button>
+          <button type="button" id="user-nav-profile" class="admin-nav-item" data-user-tab="profile">My Profile</button>
+          <button type="button" id="user-nav-migrations" class="admin-nav-item" data-user-tab="migrations">Migration History</button>
+          <button type="button" id="user-nav-validation" class="admin-nav-item" data-user-tab="validation">Validation Results</button>
+          <button type="button" id="user-nav-activity" class="admin-nav-item" data-user-tab="activity">Database Activity</button>
+        </nav>
+
+        <div class="admin-sidebar-footer">
+          <button type="button" id="btn-user-refresh" class="btn btn-outline btn-full">Refresh view</button>
+          <button type="button" id="btn-user-back" class="btn btn-outline btn-full">← Back to Setup</button>
+        </div>
+      </aside>
+
+      <main class="admin-main">
+        <div id="user-loading" class="admin-loading-bar hidden" role="status" aria-live="polite">Loading your dashboard...</div>
+        <div id="user-alert" class="auth-feedback is-error hidden" role="alert"></div>
+
+        <!-- Tab 1: User Overview -->
+        <section id="user-panel-overview" class="admin-panel" aria-labelledby="user-overview-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="user-overview-heading">My Overview</h2>
+              <p class="muted-small">Personal summary of your migrations, tables processed, and recent database operations.</p>
+            </div>
+          </div>
+
+          <div class="admin-metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">Total Migrations</div>
+              <div class="metric-value" id="user-stat-total-migrations">0</div>
+            </div>
+            <div class="metric-card metric-correct">
+              <div class="metric-label">Successful</div>
+              <div class="metric-value" id="user-stat-success-migrations">0</div>
+            </div>
+            <div class="metric-card metric-failed">
+              <div class="metric-label">Failed</div>
+              <div class="metric-value" id="user-stat-failed-migrations">0</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Tables Processed</div>
+              <div class="metric-value" id="user-stat-tables-processed">0</div>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div class="results-header">
+              <div>
+                <h3>Recent Migrations</h3>
+                <p class="muted-small">Your latest migration runs.</p>
+              </div>
+              <button type="button" id="btn-user-goto-migrations" class="btn btn-outline btn-xs">View migration history →</button>
+            </div>
+            <div id="user-recent-migs-empty" class="admin-empty-state hidden">No migrations recorded yet.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Dialects</th>
+                    <th>Started</th>
+                    <th>Status</th>
+                    <th class="num">Tables</th>
+                    <th class="num">Duration</th>
+                    <th>Validation</th>
+                  </tr>
+                </thead>
+                <tbody id="user-recent-migs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div class="results-header">
+              <div>
+                <h3>Latest Database Activities</h3>
+                <p class="muted-small">Connection checks, migrations, and validations.</p>
+              </div>
+              <button type="button" id="btn-user-goto-activity" class="btn btn-outline btn-xs">View all activity →</button>
+            </div>
+            <div id="user-recent-act-empty" class="admin-empty-state hidden">No database operations recorded yet.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Operation</th>
+                    <th>Dialects</th>
+                    <th>Status</th>
+                    <th class="num">Duration</th>
+                  </tr>
+                </thead>
+                <tbody id="user-recent-act-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: My Profile -->
+        <section id="user-panel-profile" class="admin-panel hidden" aria-labelledby="user-profile-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="user-profile-heading">My Profile</h2>
+              <p class="muted-small">View your account details and update permitted profile information.</p>
+            </div>
+            <button type="button" id="btn-user-open-security" class="btn btn-outline btn-xs">Email / Password / Delete Account →</button>
+          </div>
+
+          <div class="card admin-table-card">
+            <div class="admin-kv-grid">
+              <div class="admin-kv-item">
+                <div class="admin-kv-label">Display Name</div>
+                <div class="admin-kv-val" id="user-prof-name">—</div>
+              </div>
+              <div class="admin-kv-item">
+                <div class="admin-kv-label">Email Address</div>
+                <div class="admin-kv-val" id="user-prof-email">—</div>
+              </div>
+              <div class="admin-kv-item">
+                <div class="admin-kv-label">Current Role</div>
+                <div class="admin-kv-val" id="user-prof-role">—</div>
+              </div>
+              <div class="admin-kv-item">
+                <div class="admin-kv-label">Account Status</div>
+                <div class="admin-kv-val" id="user-prof-status">—</div>
+              </div>
+              <div class="admin-kv-item">
+                <div class="admin-kv-label">Created</div>
+                <div class="admin-kv-val" id="user-prof-created">—</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <h3>Edit Profile</h3>
+            <div id="user-dash-profile-feedback" class="auth-feedback hidden" role="status"></div>
+            <form id="form-user-dash-profile" class="auth-form" novalidate>
+              <div class="form-group">
+                <label for="user-dash-display-name">Display name (1–60 characters)</label>
+                <input type="text" id="user-dash-display-name" class="input" maxlength="60" required />
+              </div>
+              <div class="auth-actions-row">
+                <button type="submit" class="btn btn-primary">Save profile</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- Tab 3: Personal Migration History -->
+        <section id="user-panel-migrations" class="admin-panel hidden" aria-labelledby="user-mig-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="user-mig-heading">Migration History</h2>
+              <p class="muted-small">Your personal migration runs and statuses (strictly private to your account).</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-filters-row">
+              <input type="search" id="user-mig-search" class="input" placeholder="Search dialect, DB name, or ID..." aria-label="Search my migrations" />
+              <select id="user-mig-status" class="input" aria-label="Filter migrations by status">
+                <option value="">All statuses</option>
+                <option value="SUCCESS">Completed (SUCCESS)</option>
+                <option value="PARTIAL">Partial</option>
+                <option value="FAILED">Failed</option>
+                <option value="RUNNING">Running</option>
+                <option value="INTERRUPTED">Interrupted</option>
+              </select>
+              <select id="user-mig-sort" class="input" aria-label="Sort migrations by date">
+                <option value="desc">Newest first</option>
+                <option value="asc">Oldest first</option>
+              </select>
+              <button type="button" id="btn-user-mig-reset" class="btn btn-outline">Reset</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div id="user-mig-empty" class="admin-empty-state hidden">No migrations match the current filters.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Migration ID</th>
+                    <th>Dialects</th>
+                    <th>Started</th>
+                    <th>Status</th>
+                    <th class="num">Duration</th>
+                    <th class="num">Tables</th>
+                    <th class="num">Rows</th>
+                    <th>Validation</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="user-mig-tbody"></tbody>
+              </table>
+            </div>
+            <div class="admin-pagination">
+              <button type="button" id="btn-user-mig-prev" class="btn btn-xs btn-outline">← Previous</button>
+              <span id="user-mig-page-info" class="muted-small">Page 1 of 1</span>
+              <button type="button" id="btn-user-mig-next" class="btn btn-xs btn-outline">Next →</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Validation Results -->
+        <section id="user-panel-validation" class="admin-panel hidden" aria-labelledby="user-val-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="user-val-heading">Validation Results</h2>
+              <p class="muted-small">Sanitized table-level schema, row-count, and mismatch summaries for your migrations.</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-appoint-row">
+              <select id="user-val-mig-select" class="input" aria-label="Select migration run for validation details">
+                <option value="">Select a migration run...</option>
+              </select>
+              <button type="button" id="btn-user-val-load" class="btn btn-primary">Load validation</button>
+            </div>
+          </div>
+
+          <div id="user-val-empty" class="card admin-empty-state">Select one of your migrations above to view table-level validation results.</div>
+
+          <div id="user-val-content" class="hidden">
+            <div class="admin-metrics-grid">
+              <div class="metric-card">
+                <div class="metric-label">Overall Result</div>
+                <div class="metric-value" id="user-val-overall">—</div>
+              </div>
+              <div class="metric-card metric-correct">
+                <div class="metric-label">Correct Tables</div>
+                <div class="metric-value" id="user-val-correct">0</div>
+              </div>
+              <div class="metric-card metric-partial">
+                <div class="metric-label">Partial Tables</div>
+                <div class="metric-value" id="user-val-partial">0</div>
+              </div>
+              <div class="metric-card metric-failed">
+                <div class="metric-label">Failed Tables</div>
+                <div class="metric-value" id="user-val-failed">0</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">Success %</div>
+                <div class="metric-value" id="user-val-pct">0%</div>
+              </div>
+            </div>
+
+            <div class="card admin-table-card">
+              <h3>Per-Table Validation Breakdown</h3>
+              <div id="user-val-tables-empty" class="admin-empty-state hidden">No per-table comparison entries were recorded for this run.</div>
+              <div class="table-scroll">
+                <table class="results-table">
+                  <thead>
+                    <tr>
+                      <th>Table</th>
+                      <th>Status</th>
+                      <th class="num">Source Rows</th>
+                      <th class="num">Target Rows</th>
+                      <th>Schema / Types</th>
+                      <th>Errors / Warnings</th>
+                    </tr>
+                  </thead>
+                  <tbody id="user-val-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Database Operation History -->
+        <section id="user-panel-activity" class="admin-panel hidden" aria-labelledby="user-act-heading">
+          <div class="admin-section-header">
+            <div>
+              <h2 id="user-act-heading">Database Operation History</h2>
+              <p class="muted-small">Sanitized log of your connection attempts, migrations, and validations.</p>
+            </div>
+          </div>
+
+          <div class="card admin-filter-card">
+            <div class="admin-filters-row admin-filters-row-wide">
+              <input type="search" id="user-act-search" class="input" placeholder="Search event, dialect, error..." aria-label="Search my database activity" />
+              <select id="user-act-category" class="input" aria-label="Filter category">
+                <option value="database">Database operations</option>
+                <option value="all">All my activities</option>
+              </select>
+              <select id="user-act-status" class="input" aria-label="Filter activity status">
+                <option value="">All statuses</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="FAILED">FAILED</option>
+                <option value="PARTIAL">PARTIAL</option>
+                <option value="PASSED">PASSED</option>
+                <option value="MISMATCHES">MISMATCHES</option>
+                <option value="STARTED">STARTED</option>
+              </select>
+              <input type="date" id="user-act-from" class="input" aria-label="Activity from date" />
+              <input type="date" id="user-act-to" class="input" aria-label="Activity to date" />
+              <button type="button" id="btn-user-act-reset" class="btn btn-outline">Reset</button>
+            </div>
+          </div>
+
+          <div class="card admin-table-card">
+            <div id="user-act-empty" class="admin-empty-state hidden">No database operations recorded for these filters.</div>
+            <div class="table-scroll">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Operation Type</th>
+                    <th>Description</th>
+                    <th>Dialects</th>
+                    <th>Status</th>
+                    <th class="num">Duration</th>
+                    <th>Error Summary</th>
+                  </tr>
+                </thead>
+                <tbody id="user-act-tbody"></tbody>
+              </table>
+            </div>
+            <div class="admin-pagination">
+              <button type="button" id="btn-user-act-prev" class="btn btn-xs btn-outline">← Previous</button>
+              <span id="user-act-page-info" class="muted-small">Page 1 of 1</span>
+              <button type="button" id="btn-user-act-next" class="btn btn-xs btn-outline">Next →</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
   <!-- Admin Dashboard View (ADMIN / OWNER only) -->
@@ -1498,6 +1841,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261218d"></script>
+  <script src="/static/app.js?v=20261218e"></script>
 </body>
 </html>
