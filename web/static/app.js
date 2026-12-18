@@ -1543,6 +1543,82 @@
     }
   }
 
+  function getThemeChartPalette() {
+    const isDark = getActiveTheme() === "dark";
+    const styles = getComputedStyle(document.documentElement);
+    const readVar = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+    return {
+      isDark,
+      surface: readVar("--surface", isDark ? "#111827" : "#ffffff"),
+      text: readVar("--text", isDark ? "#f1f5f9" : "#0f172a"),
+      textMuted: readVar("--text-muted", isDark ? "#94a3b8" : "#64748b"),
+      border: readVar("--border", isDark ? "#334155" : "#e2e8f0"),
+      gridColor: isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(15, 23, 42, 0.08)",
+      tooltipBg: isDark ? "#020617" : "#0f172a",
+      tooltipTitle: "#f8fafc",
+      tooltipBody: "#e2e8f0",
+      donutColors: isDark ? ["#22c55e", "#f59e0b", "#ef4444"] : ["#28a745", "#ffc107", "#dc3545"],
+      sourceBar: isDark ? "rgba(59, 130, 246, 0.88)" : "rgba(37, 99, 235, 0.85)",
+      targetBar: isDark ? "rgba(34, 197, 94, 0.88)" : "rgba(16, 185, 129, 0.85)",
+      trendLine: isDark ? "#60a5fa" : "#2563eb",
+      trendFill: isDark ? "rgba(96, 165, 250, 0.18)" : "rgba(37, 99, 235, 0.14)",
+    };
+  }
+
+  function applyPluginColors(plugins, pal) {
+    if (!plugins) return;
+    if (plugins.legend) {
+      plugins.legend.labels = { ...(plugins.legend.labels || {}), color: pal.text };
+    }
+    plugins.tooltip = {
+      ...(plugins.tooltip || {}),
+      backgroundColor: pal.tooltipBg,
+      titleColor: pal.tooltipTitle,
+      bodyColor: pal.tooltipBody,
+      borderColor: pal.border,
+      borderWidth: 1,
+    };
+  }
+
+  function applyScaleColors(scale, pal) {
+    if (!scale) return;
+    scale.ticks = { ...(scale.ticks || {}), color: pal.textMuted };
+    scale.grid = { ...(scale.grid || {}), color: pal.gridColor };
+    if (scale.title) {
+      scale.title = { ...scale.title, color: pal.text };
+    }
+  }
+
+  function updateChartsTheme() {
+    if (typeof Chart === "undefined") return;
+    const pal = getThemeChartPalette();
+
+    if (state.donutChart) {
+      state.donutChart.data.datasets[0].backgroundColor = pal.donutColors;
+      state.donutChart.data.datasets[0].borderColor = pal.surface;
+      applyPluginColors(state.donutChart.options.plugins, pal);
+      state.donutChart.update("none");
+    }
+
+    if (state.barChart) {
+      state.barChart.data.datasets[0].backgroundColor = pal.sourceBar;
+      state.barChart.data.datasets[1].backgroundColor = pal.targetBar;
+      applyPluginColors(state.barChart.options.plugins, pal);
+      applyScaleColors(state.barChart.options.scales?.x, pal);
+      applyScaleColors(state.barChart.options.scales?.y, pal);
+      state.barChart.update("none");
+    }
+
+    if (state.historyTrendChart) {
+      state.historyTrendChart.data.datasets[0].borderColor = pal.trendLine;
+      state.historyTrendChart.data.datasets[0].backgroundColor = pal.trendFill;
+      applyPluginColors(state.historyTrendChart.options.plugins, pal);
+      applyScaleColors(state.historyTrendChart.options.scales?.x, pal);
+      applyScaleColors(state.historyTrendChart.options.scales?.y, pal);
+      state.historyTrendChart.update("none");
+    }
+  }
+
   function renderCharts(payload) {
     const s = payload.summary;
     const rows = payload.results || [];
@@ -1550,6 +1626,8 @@
     if (typeof Chart === "undefined") {
       return;
     }
+
+    const pal = getThemeChartPalette();
 
     const donutCtx = document.getElementById("donut-chart").getContext("2d");
     if (state.donutChart) state.donutChart.destroy();
@@ -1560,9 +1638,9 @@
         datasets: [
           {
             data: [s.transferred_correctly, s.partially_transferred, s.failed],
-            backgroundColor: ["#28a745", "#ffc107", "#dc3545"],
+            backgroundColor: pal.donutColors,
             borderWidth: 2,
-            borderColor: "#ffffff",
+            borderColor: pal.surface,
           },
         ],
       },
@@ -1573,6 +1651,14 @@
         plugins: {
           legend: {
             position: "bottom",
+            labels: { color: pal.text },
+          },
+          tooltip: {
+            backgroundColor: pal.tooltipBg,
+            titleColor: pal.tooltipTitle,
+            bodyColor: pal.tooltipBody,
+            borderColor: pal.border,
+            borderWidth: 1,
           },
         },
       },
@@ -1588,13 +1674,13 @@
           {
             label: "Source Rows",
             data: rows.map((r) => r.source_rows),
-            backgroundColor: "rgba(37, 99, 235, 0.85)",
+            backgroundColor: pal.sourceBar,
             borderRadius: 4,
           },
           {
             label: "Target Rows",
             data: rows.map((r) => r.target_rows),
-            backgroundColor: "rgba(16, 185, 129, 0.85)",
+            backgroundColor: pal.targetBar,
             borderRadius: 4,
           },
         ],
@@ -1605,15 +1691,27 @@
         plugins: {
           legend: {
             position: "bottom",
+            labels: { color: pal.text },
+          },
+          tooltip: {
+            backgroundColor: pal.tooltipBg,
+            titleColor: pal.tooltipTitle,
+            bodyColor: pal.tooltipBody,
+            borderColor: pal.border,
+            borderWidth: 1,
           },
         },
         scales: {
           x: {
-            title: { display: true, text: "Table" },
+            ticks: { color: pal.textMuted },
+            grid: { color: pal.gridColor },
+            title: { display: true, text: "Table", color: pal.text },
           },
           y: {
             beginAtZero: true,
-            title: { display: true, text: "Row Count" },
+            ticks: { color: pal.textMuted },
+            grid: { color: pal.gridColor },
+            title: { display: true, text: "Row Count", color: pal.text },
           },
         },
       },
@@ -2600,6 +2698,7 @@
       state.historyTrendChart.destroy();
       state.historyTrendChart = null;
     }
+    const pal = getThemeChartPalette();
     const labels = trendPoints.map((pt, idx) => {
       const dt = pt.ended_at ? new Date(pt.ended_at).toLocaleDateString() : "";
       return `#${idx + 1} ${dt}`;
@@ -2613,8 +2712,8 @@
           {
             label: "Success %",
             data: values,
-            borderColor: "#2563eb",
-            backgroundColor: "rgba(37, 99, 235, 0.14)",
+            borderColor: pal.trendLine,
+            backgroundColor: pal.trendFill,
             tension: 0.2,
             fill: true,
             pointRadius: 4,
@@ -2624,8 +2723,27 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        plugins: {
+          legend: { labels: { color: pal.text } },
+          tooltip: {
+            backgroundColor: pal.tooltipBg,
+            titleColor: pal.tooltipTitle,
+            bodyColor: pal.tooltipBody,
+            borderColor: pal.border,
+            borderWidth: 1,
+          },
+        },
         scales: {
-          y: { min: 0, max: 100 },
+          x: {
+            ticks: { color: pal.textMuted },
+            grid: { color: pal.gridColor },
+          },
+          y: {
+            min: 0,
+            max: 100,
+            ticks: { color: pal.textMuted },
+            grid: { color: pal.gridColor },
+          },
         },
       },
     });
