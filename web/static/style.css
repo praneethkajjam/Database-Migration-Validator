@@ -777,83 +777,11 @@ body {
   gap: 10px;
 }
 
-.brand-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.brand-name {
-  font-weight: 700;
-  font-size: 0.95rem;
-  color: var(--text-muted);
-}
-
-.landing-header h1 {
-  margin: 0;
-  font-size: 2rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
 .landing-subtitle {
   margin: 0;
   max-width: 600px;
   color: var(--text-muted);
   font-size: 1rem;
-}
-
-.hero-card {
-  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 55%, #3b82f6 100%);
-  color: #ffffff;
-  border-radius: 16px;
-  padding: 36px 28px;
-  text-align: center;
-  box-shadow: 0 12px 30px rgba(37, 99, 235, 0.24);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-}
-
-.hero-badge {
-  display: inline-block;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.hero-card h2 {
-  margin: 0;
-  font-size: 1.65rem;
-  font-weight: 800;
-}
-
-.btn-hero {
-  background: #ffffff;
-  color: #1d4ed8;
-  font-size: 1.08rem;
-  font-weight: 700;
-  padding: 14px 36px;
-  border-radius: 10px;
-  border: none;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
-  transition: transform 0.12s ease, box-shadow 0.15s ease;
-}
-
-.btn-hero:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
-}
-
-.hero-note {
-  margin: 0;
-  font-size: 0.92rem;
-  color: rgba(255, 255, 255, 0.92);
 }
 
 .demo-size-picker {
@@ -866,29 +794,22 @@ body {
 .size-pill {
   padding: 6px 14px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.55);
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
   font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
 }
 
 .size-pill:hover {
-  background: rgba(255, 255, 255, 0.25);
+  border-color: var(--primary);
 }
 
 .size-pill.active {
-  background: #ffffff;
-  color: #1d4ed8;
-  border-color: #ffffff;
-}
-
-.hero-planned-note {
-  margin: 0;
-  font-size: 0.86rem;
-  color: rgba(255, 255, 255, 0.95);
-  font-weight: 500;
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
 }
 
 .progress-rows-pill {

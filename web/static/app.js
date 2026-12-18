@@ -46,7 +46,6 @@
     linkChangeMode: document.getElementById("link-change-mode"),
     btnTryDemo: document.getElementById("btn-try-demo"),
 
-    btnStartDemo: document.getElementById("btn-start-demo"),
     demoSizeBar: document.getElementById("demo-size-bar"),
     demoSizePicker: document.getElementById("demo-size-picker"),
     demoSizePlannedNote: document.getElementById("demo-size-planned-note"),
@@ -353,7 +352,6 @@
   function setBusy(isBusy) {
     state.busy = isBusy;
     const controls = [
-      els.btnStartDemo,
       els.btnTryDemo,
       els.btnRerunDemoSize,
       els.btnResetDemo,
@@ -2028,9 +2026,6 @@
           runDemo(false);
         }
       });
-    }
-    if (els.btnStartDemo) {
-      els.btnStartDemo.addEventListener("click", () => runDemo(false));
     }
     if (els.btnDemoBreak) {
       els.btnDemoBreak.addEventListener("click", breakDemoDataFlow);

@@ -2,7 +2,7 @@
 
 Generic Database Migration Validator is a web-based tool that copies schemas and table rows from any supported SQL database (MySQL/MariaDB, PostgreSQL, SQL Server, Oracle, or SQLite) to any other supported SQL dialect and automatically checks every migrated table for integrity. Built for data engineers, DBAs, and backend developers migrating or auditing databases, it pairs foreign-key-ordered batch copying with a clear per-table pass/partial/fail dashboard showing row counts, column aggregates, and sample-row mismatches. Unlike CLI-only dump tools, it includes a one-click interactive SQLite demo—complete with dataset size presets and a live **Break the data** integrity test—so anyone can explore the full workflow without installing databases or entering credentials.
 
-## Quick start: run the app and click Start demo
+## Quick start: run the app and click Try demo in the top right
 
 ```bash
 cd db_migrator
@@ -10,12 +10,12 @@ python -m pip install -r requirements.txt
 python -m uvicorn web.main:app --port 8000
 ```
 
-Open `http://localhost:8000`, pick a dataset size (**Small** 3,030 rows by default, **Medium** 14,990 rows, or **Large** 51,175 rows), and click **Start demo** — no external database, credentials, or Docker required.
+Open `http://localhost:8000` and click **Try demo** in the top right — no external database, credentials, or Docker required. You can choose between your own database (Mode 1) or creating sample tables on your server (Mode 2) on the landing page, or launch the interactive SQLite demo anytime from the persistent header bar.
 
 ### Preview
 
 ![Landing page setup options](docs/screenshots/01-landing.png)
-*Choose between the one-click Demo, Mode 1 (your own databases), or Mode 2 (generate sample databases on your server).*
+*Choose between Mode 1 (your own databases) or Mode 2 (generate sample databases on your server), or click Try demo in the top right.*
 
 ![Demo results dashboard](docs/screenshots/03-demo-results.png)
 *Per-table pass/partial/fail validation dashboard showing metric cards, Chart.js graphs, and diagnostics.*
@@ -23,9 +23,9 @@ Open `http://localhost:8000`, pick a dataset size (**Small** 3,030 rows by defau
 ![Break the data and Validate only comparison](docs/screenshots/04-break-data.png)
 *Using "Break the data" + "Validate only" catches missing rows and modified values with a Before → After comparison.*
 
-### Mode 3: Try the demo (no database needed)
+### Demo (Mode 3 — separate option in the header)
 
-Choose a dataset size (**Small (Default · 3,030 rows)**, **Medium (~15,000 rows · 14,990 rows)**, or **Large (50,000+ rows · 51,175 rows)**) and click **Start demo**:
+Click **Try demo** in the top-right header bar to run the interactive SQLite demo directly (and click **Exit demo** in the header whenever you want to return to the setup screen). Inside Demo mode you can also switch dataset sizes (**Small (Default · 3,030)**, **Medium (~15k rows · 14,990 rows)**, or **Large (50,000+ rows · 51,175 rows)**) and click **Run selected size**:
 
 - **Guided steps & progress**: Tracks planned row counts and the current table across three checked steps (`1. Sample data created`, `2. Data copied to the target`, `3. Data checked`) while running and on the results dashboard.
 - **Plain metric explanations & throughput**: Shows plain-English definitions below every dashboard card (`Correct`, `Partial`, `Failed`, `Success %`), migration time + rows/sec, and an explicit note (`"This table was made to fail on purpose so you can see how errors are reported."`) on `problematic_records`.
@@ -73,11 +73,11 @@ After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** pane
 ## Screenshots
 
 ![Interactive Demo Walkthrough](docs/screenshots/demo.gif)
-*End-to-end Demo walkthrough: Start demo → View results → Break the data → Validate only.*
+*End-to-end Demo walkthrough: Try demo → View results → Break the data → Validate only.*
 
 1. **Landing page (`01-landing.png`)**
-   ![Landing page with three modes and Start demo](docs/screenshots/01-landing.png)
-   *Choose a Demo dataset size (`Small`, `Medium`, or `Large`), connect your own databases (Mode 1), or seed a test server (Mode 2).*
+   ![Landing page with two setup cards and Try demo in header](docs/screenshots/01-landing.png)
+   *Choose Mode 1 (connect your own databases) or Mode 2 (seed a test server), or click Try demo in the top-right header.*
 
 2. **Demo in progress (`02-demo-running.png`)**
    ![Demo migration in progress](docs/screenshots/02-demo-running.png)
