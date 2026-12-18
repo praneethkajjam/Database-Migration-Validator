@@ -38,5 +38,5 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 9. **[Done] Phase 9 — Comprehensive testing**
    Executed full multi-user E2E verification (`tests/test_phase9_comprehensive.py`, `node --check`, DOM/CSS contracts, live Uvicorn HTTP E2E, and `pytest -v` with `76 passed, 13 skipped` / `0 failed`), fixed missing `complete_password_reset` import in `auth/router.py`, and documented all automated/live/skipped results and limitations in `docs/PHASE9_TEST_REPORT.md`. Live Docker/PostgreSQL integration and Chrome UI walkthrough remain gated for Phase 10 staging.
 
-10. **Phase 10 — Render staging & production rollout**
-    Configure production environment variables and persistent PostgreSQL, stand up a separate staging service with its own PostgreSQL database, run full end-to-end verification, merge to `main`, deploy production, and invite beta testers.
+10. **[In Progress — Staging Prepared / Production Gated] Phase 10 — Render staging & production rollout**
+    Added staging-only Blueprint (`render.staging.yaml`), production config guards (`DEBUG`, `TRUSTED_HOSTS`, `CORS_ORIGINS`, `HSTS`), `.env.example`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_GUIDE.md`, and `docs/PRODUCTION_READINESS_REPORT.md`. Live Render staging provisioning, PostgreSQL migration verification, live browser E2E, and approved production rollout remain pending (Render CLI/credentials unavailable locally; production `main` untouched).

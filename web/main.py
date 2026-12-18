@@ -19,6 +19,8 @@ from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
@@ -180,12 +182,26 @@ async def _app_lifespan(_app: FastAPI):
     yield
 
 
+_startup_settings = get_settings()
 app = FastAPI(
     title="Database Migration Validator API",
     description="FastAPI backend for cross-dialect database migration and validation.",
     version="1.0.0",
+    debug=_startup_settings.debug,
     lifespan=_app_lifespan,
 )
+
+if _startup_settings.trusted_hosts:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_startup_settings.trusted_hosts)
+
+if _startup_settings.cors_origins and "*" not in _startup_settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_startup_settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+    )
 
 app.include_router(auth_router)
 app.include_router(user_router)
@@ -199,6 +215,10 @@ def _apply_security_headers(response: Response) -> Response:
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+    if get_settings().app_env != "local":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
     return response
 
 

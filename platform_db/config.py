@@ -62,6 +62,9 @@ class PlatformSettings(BaseSettings):
         default=None,
         validation_alias="ALLOW_PRIVATE_DB_TARGETS",
     )
+    debug_raw: bool = Field(default=False, validation_alias="DEBUG")
+    trusted_hosts_raw: str = Field(default="", validation_alias="TRUSTED_HOSTS")
+    cors_origins_raw: str = Field(default="", validation_alias="CORS_ORIGINS")
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -93,7 +96,7 @@ class PlatformSettings(BaseSettings):
         cleaned = str(value).strip().lower()
         return cleaned or None
 
-    @field_validator("email_provider", "email_from", mode="before")
+    @field_validator("email_provider", "email_from", "trusted_hosts_raw", "cors_origins_raw", mode="before")
     @classmethod
     def _strip_string(cls, value: Any) -> str:
         if value is None:
@@ -136,6 +139,37 @@ class PlatformSettings(BaseSettings):
         """Return True when a platform DATABASE_URL is configured."""
         return bool(self.database_url)
 
+    @field_validator("debug_raw", mode="before")
+    @classmethod
+    def _parse_debug_bool(cls, value: Any) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, bool):
+            return value
+        cleaned = str(value).strip().lower()
+        if cleaned in {"", "0", "false", "no", "off"}:
+            return False
+        if cleaned in {"1", "true", "yes", "on"}:
+            return True
+        raise ValueError(f"Invalid boolean for DEBUG: {value!r}")
+
+    @property
+    def debug(self) -> bool:
+        """Return debug mode (always False in production)."""
+        if self.app_env == "production":
+            return False
+        return bool(self.debug_raw)
+
+    @property
+    def trusted_hosts(self) -> list[str]:
+        """Parse comma-separated TRUSTED_HOSTS list."""
+        return [h.strip() for h in (self.trusted_hosts_raw or "").split(",") if h.strip()]
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Parse comma-separated explicit CORS_ORIGINS list (empty = same-origin only)."""
+        return [o.strip().rstrip("/") for o in (self.cors_origins_raw or "").split(",") if o.strip()]
+
     @property
     def allow_private_db_targets(self) -> bool:
         """Allow private/loopback external DB targets only in explicit local opt-in mode."""
@@ -157,13 +191,17 @@ def reload_settings() -> PlatformSettings:
 
 
 def validate_startup_configuration(settings: PlatformSettings | None = None) -> None:
-    """Refuse startup with a clear error when AUTH_REQUIRED is enabled without DATABASE_URL."""
+    """Refuse startup on unsafe staging/production configuration."""
     cfg = settings or get_settings()
     if cfg.auth_required and not cfg.has_platform_db:
         raise RuntimeError(
             "AUTH_REQUIRED is true, but DATABASE_URL is not configured. "
             "Set DATABASE_URL to a PostgreSQL database (or set AUTH_REQUIRED=false for local development)."
         )
+    if cfg.app_env == "production" and cfg.debug_raw:
+        raise RuntimeError("DEBUG must be false when APP_ENV is 'production'.")
+    if cfg.app_env in ("staging", "production") and "*" in cfg.cors_origins:
+        raise RuntimeError("Wildcard '*' in CORS_ORIGINS is not allowed in staging or production.")
 
 
 def safe_startup_summary(settings: PlatformSettings | None = None) -> dict[str, Any]:
@@ -171,12 +209,15 @@ def safe_startup_summary(settings: PlatformSettings | None = None) -> dict[str, 
     cfg = settings or get_settings()
     return {
         "app_env": cfg.app_env,
+        "debug": cfg.debug,
         "app_base_url": cfg.app_base_url,
         "auth_required": cfg.auth_required,
         "platform_db": "configured (masked)" if cfg.has_platform_db else "not configured",
         "secret_key": "set (masked)" if cfg.secret_key else "not set",
         "owner_email_configured": bool(cfg.owner_email),
         "session_lifetime_hours": cfg.session_lifetime_hours,
+        "trusted_hosts_count": len(cfg.trusted_hosts),
+        "cors_origins_count": len(cfg.cors_origins),
         "email_provider": cfg.email_provider or "not configured",
         "email_api_key": "set (masked)" if cfg.email_api_key else "not set",
     }
