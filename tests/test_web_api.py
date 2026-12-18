@@ -1265,5 +1265,92 @@ def test_header_two_card_landing_and_history_visibility() -> None:
     assert client.get("/api/history").status_code == 200
 
 
+def test_theme_toggle_header_storage_and_system_preference() -> None:
+    """Header theme toggle exists across pages, restores saved choice, and falls back to system preference."""
+    import json
+    import re
+    import shutil
+    import subprocess
+
+    client = TestClient(app)
+
+    html = client.get("/").text
+    css = client.get("/static/style.css").text
+    js = client.get("/static/app.js").text
+
+    # 1. Theme toggle lives in top-nav header next to Try demo, visible on landing and workspace (demo/mode1/mode2)
+    nav_pos = html.index('<nav class="top-nav"')
+    landing_pos = html.index('id="landing-view"')
+    workspace_pos = html.index('id="workspace-view"')
+    assert nav_pos < landing_pos < workspace_pos
+
+    nav_html = html[nav_pos:landing_pos]
+    assert 'id="btn-theme-toggle"' in nav_html
+    assert 'id="btn-try-demo"' in nav_html
+    assert nav_html.index('id="btn-theme-toggle"') < nav_html.index('id="btn-try-demo"')
+    assert 'class="icon-sun"' in nav_html
+    assert 'class="icon-moon"' in nav_html
+    assert 'aria-label="Switch to dark mode"' in nav_html
+    assert 'aria-pressed="false"' in nav_html
+
+    # 2. Inline head script runs before stylesheet link to prevent flash of wrong theme
+    head_end = html.index("</head>")
+    head_html = html[:head_end]
+    css_link_pos = head_html.index("/static/style.css")
+    script_match = re.search(r"<script>(.*?)</script>", head_html, re.DOTALL)
+    assert script_match is not None
+    assert script_match.end() < css_link_pos
+    inline_script = script_match.group(1)
+
+    # 3. CSS & JS theme support markers
+    assert "color-scheme: light dark;" in css
+    assert ':root[data-theme="dark"]' in css
+    assert "prefers-reduced-motion" in css
+    assert "function updateChartsTheme()" in js
+    assert 'localStorage.setItem("theme", next)' in js
+    assert "prefers-color-scheme: dark" in js
+
+    # 4. Execute inline pre-render script in Node (if available) for saved choice & system fallback
+    node_exe = shutil.which("node")
+    if node_exe:
+        runner = r"""
+const code = process.argv[1];
+const cases = [
+  { stored: "dark", sysDark: false, throws: false, expected: "dark" },
+  { stored: "light", sysDark: true, throws: false, expected: "light" },
+  { stored: null, sysDark: true, throws: false, expected: "dark" },
+  { stored: null, sysDark: false, throws: false, expected: "light" },
+  { stored: null, sysDark: true, throws: true, expected: "dark" },
+];
+const out = [];
+for (const c of cases) {
+  const attrs = {};
+  const document = { documentElement: { setAttribute: (k, v) => { attrs[k] = v; } } };
+  const localStorage = {
+    getItem: () => {
+      if (c.throws) throw new Error("storage blocked");
+      return c.stored;
+    },
+  };
+  const window = {
+    matchMedia: () => ({ matches: c.sysDark }),
+  };
+  const fn = new Function("document", "localStorage", "window", code);
+  fn(document, localStorage, window);
+  out.push({ actual: attrs["data-theme"], expected: c.expected });
+}
+console.log(JSON.stringify(out));
+"""
+        proc = subprocess.run(
+            [node_exe, "-e", runner, inline_script],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        results = json.loads(proc.stdout.strip())
+        assert all(r["actual"] == r["expected"] for r in results), results
+
+
+
 
 

@@ -2,6 +2,14 @@
 
 Generic Database Migration Validator is a web-based tool that copies schemas and table rows from any supported SQL database (MySQL/MariaDB, PostgreSQL, SQL Server, Oracle, or SQLite) to any other supported SQL dialect and automatically checks every migrated table for integrity. Built for data engineers, DBAs, and backend developers migrating or auditing databases, it pairs foreign-key-ordered batch copying with a clear per-table pass/partial/fail dashboard showing row counts, column aggregates, and sample-row mismatches. Unlike CLI-only dump tools, it includes a one-click interactive SQLite demo—complete with dataset size presets and a live **Break the data** integrity test—so anyone can explore the full workflow without installing databases or entering credentials.
 
+## Features
+
+- Cross-dialect schema and data migration across MySQL/MariaDB, PostgreSQL, SQL Server, Oracle, and SQLite
+- Per-table validation dashboard with row counts, column aggregates, sample checks, and Chart.js visualizations
+- Interactive **Try demo** mode with Small/Medium/Large presets, **Break the data**, and **Check it manually** SQL scripts
+- Local Mode 1 run history and comparison (without storing credentials)
+- Light and dark mode (follows system preference on first visit and remembers your choice in the header toggle)
+
 ## Quick start: run the app and click Try demo in the top right
 
 ```bash
@@ -71,6 +79,8 @@ After any migration (Modes 1, 2, or 3), scroll to the **Check it manually** pane
 - Use **Download sample data script** (`sample_data.sql`) to inspect or manually import the seed schema and rows.
 
 ## Screenshots
+
+> Note: Screenshots should be taken in both light and dark themes.
 
 ![Interactive Demo Walkthrough](docs/screenshots/demo.gif)
 *End-to-end Demo walkthrough: Try demo → View results → Break the data → Validate only.*
