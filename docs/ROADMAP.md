@@ -20,8 +20,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 3. **[Done] Phase 3 — Authentication**
    Implemented Argon2id password hashing, SHA-256 hashed server sessions & auth tokens, CSRF protection, per-IP/email rate limiting & failed-login cooldowns, pluggable `console` (local only) / `brevo` / `resend` HTTPS email delivery, auth/profile FastAPI endpoints, `AUTH_REQUIRED` access guards, security headers, and auth/profile UI views.
 
-4. **Phase 4 — Role-based access control (`USER` / `ADMIN` / `OWNER`)**
-   Configure `OWNER` via `OWNER_EMAIL`, restrict admin appointment/removal exclusively to `OWNER`, protect admin routes, and enforce strict per-user data isolation.
+4. **[Done] Phase 4 — Role-based access control (`USER` / `ADMIN` / `OWNER`)**
+   Implemented `auth/rbac.py` and `auth/admin_router.py` with `USER`/`ADMIN`/`OWNER` permissions, `OWNER_EMAIL` exclusive owner synchronization, reusable server-side dependencies (`require_authenticated_user`, `require_admin`, `require_owner`), self-role modification blocks, `ADMIN` vs `OWNER` hierarchy enforcement, and per-user data/job ownership isolation (`assert_owns_resource`).
 
 5. **Phase 5 — Activity tracking & audit logging**
    Record registration/login events, connection attempts, source/target database dialects, migration/validation outcomes (success/partial/failed), table/row counts, duration, sanitized errors, profile edits, and admin actions.
