@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from audit.service import log_admin_audit
@@ -15,6 +16,7 @@ from auth.rbac import (
     ROLE_ADMIN,
     ROLE_OWNER,
     ROLE_USER,
+    VALID_ROLES,
     assert_owns_resource,
     get_rbac_db,
     require_admin,
@@ -25,7 +27,7 @@ from auth.rbac import (
 )
 from auth.service import extract_client_ip, user_public_dict
 from platform_db.config import get_settings
-from platform_db.models import MigrationHistory, User, UserSession
+from platform_db.models import ActivityLog, MigrationHistory, User, UserSession
 
 router = APIRouter(tags=["rbac"])
 
@@ -42,11 +44,12 @@ class UserStatusPayload(BaseModel):
     is_active: bool
 
 
-def _admin_user_dict(user: User) -> dict[str, Any]:
+def _admin_user_dict(user: User, *, migration_count: int = 0) -> dict[str, Any]:
     """Safe administrative user view (never exposes password_hash or secrets)."""
     data = user_public_dict(user)
     data["is_active"] = bool(user.is_active)
     data["is_deleted"] = user.deleted_at is not None
+    data["migration_count"] = int(migration_count)
     return data
 
 
@@ -82,12 +85,75 @@ def _migration_history_dict(row: MigrationHistory) -> dict[str, Any]:
 
 @router.get("/api/admin/users")
 def admin_list_users(
+    search: str | None = Query(default=None, max_length=120),
+    role: str | None = Query(default=None, max_length=20),
+    status: str | None = Query(default=None, max_length=20),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     _auth_ctx: tuple[UserSession, User] = Depends(require_admin),
     db: Session = Depends(get_rbac_db),
 ) -> dict[str, Any]:
-    """List platform accounts (accessible to ADMIN and OWNER only)."""
-    rows = db.execute(select(User).order_by(User.created_at.desc())).scalars().all()
-    return {"users": [_admin_user_dict(u) for u in rows]}
+    """List platform accounts with search, role/status filtering, migration counts, and pagination."""
+    stmt = select(User).where(User.deleted_at.is_(None))
+    if role:
+        norm_role = role.strip().upper()
+        if norm_role not in VALID_ROLES:
+            raise HTTPException(status_code=400, detail=f"Invalid role filter: '{role}'.")
+        stmt = stmt.where(User.role == norm_role)
+    if status:
+        norm_status = status.strip().lower()
+        if norm_status == "active":
+            stmt = stmt.where(User.is_active.is_(True))
+        elif norm_status == "inactive":
+            stmt = stmt.where(User.is_active.is_(False))
+        elif norm_status == "unverified":
+            stmt = stmt.where(User.email_verified_at.is_(None))
+        else:
+            raise HTTPException(status_code=400, detail=f"Invalid status filter: '{status}'.")
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        stmt = stmt.where(or_(User.email.ilike(pat), User.display_name.ilike(pat)))
+
+    # Fetch matched users (supports real SQLAlchemy Session as well as lightweight test DB doubles)
+    all_rows = db.execute(stmt.order_by(User.created_at.desc())).scalars().all()
+    if search and search.strip():
+        q = search.strip().lower()
+        all_rows = [u for u in all_rows if q in (u.email or "").lower() or q in (u.display_name or "").lower()]
+    if role:
+        nr = role.strip().upper()
+        all_rows = [u for u in all_rows if u.role == nr]
+    if status:
+        ns = status.strip().lower()
+        if ns == "active":
+            all_rows = [u for u in all_rows if bool(u.is_active)]
+        elif ns == "inactive":
+            all_rows = [u for u in all_rows if not bool(u.is_active)]
+        elif ns == "unverified":
+            all_rows = [u for u in all_rows if u.email_verified_at is None]
+
+    total = len(all_rows)
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    start = (page - 1) * page_size
+    page_rows = all_rows[start : start + page_size]
+
+    # Single bulk GROUP BY count query for the current page's user IDs (zero N+1)
+    mig_counts: dict[str, int] = {}
+    page_ids = [u.id for u in page_rows]
+    if page_ids:
+        grouped = db.execute(
+            select(ActivityLog.user_id, func.count())
+            .where(ActivityLog.user_id.in_(page_ids), ActivityLog.event_type == "MIGRATION_COMPLETED")
+            .group_by(ActivityLog.user_id)
+        ).all()
+        mig_counts = {str(uid): int(cnt) for uid, cnt in grouped if uid is not None}
+
+    return {
+        "users": [_admin_user_dict(u, migration_count=mig_counts.get(str(u.id), 0)) for u in page_rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
 
 
 @router.get("/api/admin/users/{user_id}")
@@ -100,7 +166,15 @@ def admin_get_user(
     user = db.get(User, user_id)
     if user is None or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User not found.")
-    return {"user": _admin_user_dict(user)}
+    mig_cnt = int(
+        db.execute(
+            select(func.count())
+            .select_from(ActivityLog)
+            .where(ActivityLog.user_id == user.id, ActivityLog.event_type == "MIGRATION_COMPLETED")
+        ).scalar()
+        or 0
+    )
+    return {"user": _admin_user_dict(user, migration_count=mig_cnt)}
 
 
 @router.patch("/api/admin/users/{user_id}/status")

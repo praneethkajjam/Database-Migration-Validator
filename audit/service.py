@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from audit.sanitizer import (
@@ -19,7 +19,7 @@ from audit.sanitizer import (
 from auth.security import hash_ip
 from platform_db.config import PlatformSettings, get_settings
 from platform_db.database import get_session_factory
-from platform_db.models import ActivityLog, AuditLog
+from platform_db.models import ActivityLog, AuditLog, User
 
 logger = logging.getLogger(__name__)
 
@@ -181,11 +181,18 @@ def log_admin_audit(
         return None
 
 
-def activity_to_dict(row: ActivityLog) -> dict[str, Any]:
+def activity_to_dict(
+    row: ActivityLog,
+    *,
+    user_email: str | None = None,
+    user_display_name: str | None = None,
+) -> dict[str, Any]:
     """Serialize ActivityLog cleanly without exposing raw client IP or sensitive details."""
     return {
         "id": str(row.id),
         "user_id": str(row.user_id) if row.user_id else None,
+        "user_email": user_email,
+        "user_display_name": user_display_name,
         "event_type": row.event_type,
         "action_description": row.action_description or "",
         "source_db_type": row.source_db_type,
@@ -220,27 +227,50 @@ def query_activity_logs(
     *,
     user_id: uuid.UUID | None = None,
     event_type: str | None = None,
+    event_types: list[str] | None = None,
     status: str | None = None,
+    source_db_type: str | None = None,
+    target_db_type: str | None = None,
+    search: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
-    """Query filtered, paginated ActivityLog rows newest-first."""
-    stmt = select(ActivityLog)
-    count_stmt = select(func.count()).select_from(ActivityLog)
+    """Query filtered, paginated ActivityLog rows newest-first with joined user info (zero N+1)."""
+    stmt = select(ActivityLog, User.email, User.display_name).outerjoin(User, ActivityLog.user_id == User.id)
+    count_stmt = select(func.count()).select_from(ActivityLog).outerjoin(User, ActivityLog.user_id == User.id)
 
     conditions = []
     if user_id is not None:
         conditions.append(ActivityLog.user_id == user_id)
     if event_type:
         conditions.append(ActivityLog.event_type == event_type.strip().upper())
+    elif event_types:
+        conditions.append(ActivityLog.event_type.in_([e.strip().upper() for e in event_types]))
     if status:
         conditions.append(ActivityLog.status == status.strip().upper())
+    if source_db_type:
+        conditions.append(ActivityLog.source_db_type == source_db_type.strip().lower())
+    if target_db_type:
+        conditions.append(ActivityLog.target_db_type == target_db_type.strip().lower())
     if date_from is not None:
         conditions.append(ActivityLog.created_at >= date_from)
     if date_to is not None:
         conditions.append(ActivityLog.created_at <= date_to)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        conditions.append(
+            or_(
+                ActivityLog.action_description.ilike(pattern),
+                ActivityLog.event_type.ilike(pattern),
+                ActivityLog.error_summary.ilike(pattern),
+                ActivityLog.source_db_type.ilike(pattern),
+                ActivityLog.target_db_type.ilike(pattern),
+                User.email.ilike(pattern),
+                User.display_name.ilike(pattern),
+            )
+        )
 
     for cond in conditions:
         stmt = stmt.where(cond)
@@ -248,18 +278,66 @@ def query_activity_logs(
 
     total = int(db.execute(count_stmt).scalar() or 0)
     offset = (page - 1) * page_size
-    rows = (
-        db.execute(stmt.order_by(ActivityLog.created_at.desc()).offset(offset).limit(page_size))
-        .scalars()
-        .all()
-    )
+    joined_rows = db.execute(
+        stmt.order_by(ActivityLog.created_at.desc()).offset(offset).limit(page_size)
+    ).all()
     total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
     return {
-        "items": [activity_to_dict(r) for r in rows],
+        "items": [
+            activity_to_dict(act, user_email=u_email, user_display_name=u_name)
+            for act, u_email, u_name in joined_rows
+        ],
         "total": total,
         "page": page,
         "page_size": page_size,
         "total_pages": total_pages,
+    }
+
+
+def query_admin_overview(db: Session, *, recent_limit: int = 10) -> dict[str, Any]:
+    """Compute real PostgreSQL Admin Dashboard overview statistics with aggregate SQL queries."""
+    total_users = int(
+        db.execute(select(func.count()).select_from(User).where(User.deleted_at.is_(None))).scalar() or 0
+    )
+    active_users = int(
+        db.execute(
+            select(func.count())
+            .select_from(User)
+            .where(User.deleted_at.is_(None), User.is_active.is_(True))
+        ).scalar()
+        or 0
+    )
+
+    mig_rows = db.execute(
+        select(ActivityLog.status, func.count())
+        .where(ActivityLog.event_type == "MIGRATION_COMPLETED")
+        .group_by(ActivityLog.status)
+    ).all()
+    mig_counts = {str(s).upper(): int(c) for s, c in mig_rows}
+    successful_migrations = mig_counts.get("SUCCESS", 0)
+    partial_migrations = mig_counts.get("PARTIAL", 0)
+    failed_migrations = mig_counts.get("FAILED", 0)
+    total_migrations = sum(mig_counts.values())
+
+    total_validations = int(
+        db.execute(
+            select(func.count())
+            .select_from(ActivityLog)
+            .where(ActivityLog.event_type == "VALIDATION_COMPLETED")
+        ).scalar()
+        or 0
+    )
+
+    recent_activities = query_activity_logs(db, page=1, page_size=recent_limit)["items"]
+    return {
+        "total_users": total_users,
+        "active_users": active_users,
+        "total_migrations": total_migrations,
+        "successful_migrations": successful_migrations,
+        "partial_migrations": partial_migrations,
+        "failed_migrations": failed_migrations,
+        "total_validations": total_validations,
+        "recent_activities": recent_activities,
     }
 
 

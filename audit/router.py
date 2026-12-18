@@ -7,12 +7,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from audit.service import (
     activity_to_dict,
     query_activity_logs,
     query_activity_stats,
+    query_admin_overview,
     query_audit_logs,
 )
 from auth.rbac import (
@@ -116,6 +118,67 @@ def forbid_user_activity_mutation(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/api/admin/overview")
+def admin_overview(
+    recent_limit: int = Query(default=10, ge=1, le=50),
+    _auth_ctx: tuple[UserSession, User] = Depends(require_admin),
+    db: Session = Depends(get_rbac_db),
+) -> dict[str, Any]:
+    """Return real PostgreSQL Admin Dashboard overview statistics and recent platform activity."""
+    return query_admin_overview(db, recent_limit=recent_limit)
+
+
+@router.get("/api/admin/migrations")
+def admin_list_migrations(
+    user_id: uuid.UUID | None = Query(default=None),
+    status: str | None = Query(default=None, max_length=32),
+    source_db_type: str | None = Query(default=None, max_length=32),
+    target_db_type: str | None = Query(default=None, max_length=32),
+    search: str | None = Query(default=None, max_length=120),
+    date_from: str | None = Query(default=None, max_length=40),
+    date_to: str | None = Query(default=None, max_length=40),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    _auth_ctx: tuple[UserSession, User] = Depends(require_admin),
+    db: Session = Depends(get_rbac_db),
+) -> dict[str, Any]:
+    """List paginated platform migration runs for monitoring (sanitized, zero credentials)."""
+    dt_from, dt_to = _validate_date_range(date_from, date_to)
+    return query_activity_logs(
+        db,
+        user_id=user_id,
+        event_types=["MIGRATION_COMPLETED", "MIGRATION_STARTED"],
+        status=status,
+        source_db_type=source_db_type,
+        target_db_type=target_db_type,
+        search=search,
+        date_from=dt_from,
+        date_to=dt_to,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/api/admin/migrations/{activity_id}")
+def admin_get_migration_detail(
+    activity_id: uuid.UUID,
+    _auth_ctx: tuple[UserSession, User] = Depends(require_admin),
+    db: Session = Depends(get_rbac_db),
+) -> dict[str, Any]:
+    """Inspect a single sanitized migration record (ADMIN and OWNER only)."""
+    row = db.get(ActivityLog, activity_id)
+    if row is None or row.event_type not in {"MIGRATION_COMPLETED", "MIGRATION_STARTED"}:
+        raise HTTPException(status_code=404, detail="Migration record not found.")
+    user = db.get(User, row.user_id) if row.user_id else None
+    return {
+        "migration": activity_to_dict(
+            row,
+            user_email=user.email if user else None,
+            user_display_name=user.display_name if user else None,
+        )
+    }
+
+
 @router.get("/api/admin/activity/stats")
 def admin_activity_stats(
     _auth_ctx: tuple[UserSession, User] = Depends(require_admin),
@@ -130,6 +193,7 @@ def admin_list_activity(
     user_id: uuid.UUID | None = Query(default=None),
     event_type: str | None = Query(default=None, max_length=64),
     status: str | None = Query(default=None, max_length=32),
+    search: str | None = Query(default=None, max_length=120),
     date_from: str | None = Query(default=None, max_length=40),
     date_to: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1),
@@ -144,6 +208,7 @@ def admin_list_activity(
         user_id=user_id,
         event_type=event_type,
         status=status,
+        search=search,
         date_from=dt_from,
         date_to=dt_to,
         page=page,
@@ -161,7 +226,14 @@ def admin_get_activity_item(
     row = db.get(ActivityLog, activity_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Activity record not found.")
-    return {"activity": activity_to_dict(row)}
+    user = db.get(User, row.user_id) if row.user_id else None
+    return {
+        "activity": activity_to_dict(
+            row,
+            user_email=user.email if user else None,
+            user_display_name=user.display_name if user else None,
+        )
+    }
 
 
 @router.patch("/api/admin/activity/{activity_id}")
