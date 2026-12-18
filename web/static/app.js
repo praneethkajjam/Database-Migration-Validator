@@ -42,15 +42,18 @@
     appShell: document.getElementById("app-shell"),
     sidebar: document.getElementById("sidebar"),
     activeModePill: document.getElementById("active-mode-pill"),
+    demoModeBadge: document.getElementById("demo-mode-badge"),
     linkChangeMode: document.getElementById("link-change-mode"),
+    btnTryDemo: document.getElementById("btn-try-demo"),
 
     btnStartDemo: document.getElementById("btn-start-demo"),
+    demoSizeBar: document.getElementById("demo-size-bar"),
     demoSizePicker: document.getElementById("demo-size-picker"),
     demoSizePlannedNote: document.getElementById("demo-size-planned-note"),
+    btnRerunDemoSize: document.getElementById("btn-rerun-demo-size"),
     btnEnterMode1: document.getElementById("btn-enter-mode-1"),
     btnEnterMode2: document.getElementById("btn-enter-mode-2"),
     btnResetDemo: document.getElementById("btn-reset-demo"),
-    btnResetDemoTop: document.getElementById("btn-reset-demo-top"),
 
     mainHeading: document.getElementById("main-heading"),
     mainSubtitle: document.getElementById("main-subtitle"),
@@ -351,8 +354,9 @@
     state.busy = isBusy;
     const controls = [
       els.btnStartDemo,
+      els.btnTryDemo,
+      els.btnRerunDemoSize,
       els.btnResetDemo,
-      els.btnResetDemoTop,
       els.btnRunMigration,
       els.btnRetryFailed,
     ];
@@ -440,12 +444,34 @@
     }
   }
 
+  function updateHeaderState() {
+    const isLanding = !state.mode;
+    const isDemo = state.mode === "demo";
+    if (els.linkChangeMode) {
+      els.linkChangeMode.classList.toggle("hidden", isLanding);
+    }
+    if (els.demoModeBadge) {
+      els.demoModeBadge.classList.toggle("hidden", !isDemo);
+    }
+    if (els.activeModePill) {
+      els.activeModePill.classList.toggle("hidden", isLanding || isDemo);
+    }
+    if (els.demoSizeBar) {
+      els.demoSizeBar.classList.toggle("hidden", !isDemo);
+    }
+    if (els.btnTryDemo) {
+      els.btnTryDemo.textContent = isDemo ? "Exit demo" : "Try demo";
+      els.btnTryDemo.classList.toggle("is-exit", isDemo);
+    }
+  }
+
   function switchToLanding(event) {
     if (event) event.preventDefault();
     stopPolling();
     setBusy(false);
     showGlobalAlert("");
     state.mode = null;
+    updateHeaderState();
     updateMode1TabsVisibility();
     syncServerMode("landing");
     els.workspaceView.classList.add("hidden");
@@ -463,14 +489,14 @@
     els.workspaceView.classList.remove("hidden");
     els.mode2Panel.classList.add("hidden");
     els.progressPanel.classList.add("hidden");
+    updateHeaderState();
     updateMode1TabsVisibility();
 
     if (mode === "demo") {
-      els.activeModePill.textContent = "Demo Mode";
+      els.activeModePill.textContent = "Demo mode";
       els.appShell.classList.add("demo-layout");
       els.sidebar.classList.add("hidden");
       els.btnResetDemo.classList.remove("hidden");
-      els.btnResetDemoTop.classList.remove("hidden");
       els.btnCleanupDemos.classList.add("hidden");
       els.demoStepper.classList.remove("hidden");
       els.mainHeading.textContent = "Interactive SQLite Demo";
@@ -482,7 +508,6 @@
       els.appShell.classList.remove("demo-layout");
       els.sidebar.classList.remove("hidden");
       els.btnResetDemo.classList.add("hidden");
-      els.btnResetDemoTop.classList.add("hidden");
       els.btnCleanupDemos.classList.add("hidden");
       els.demoStepper.classList.add("hidden");
       els.mainHeading.textContent = "Generic Database Migration Validator";
@@ -497,7 +522,6 @@
       els.appShell.classList.remove("demo-layout");
       els.sidebar.classList.remove("hidden");
       els.btnResetDemo.classList.add("hidden");
-      els.btnResetDemoTop.classList.add("hidden");
       els.demoStepper.classList.add("hidden");
       els.mainHeading.textContent = "Create Sample Databases on Your Server";
       els.mainSubtitle.textContent =
@@ -1986,13 +2010,28 @@
     });
     resetSidebarForms();
     resetMode2Forms();
+    updateHeaderState();
 
     if (els.demoSizePicker) {
       els.demoSizePicker.querySelectorAll(".size-pill").forEach((btn) => {
         btn.addEventListener("click", () => selectDemoSize(btn.getAttribute("data-size")));
       });
     }
-    els.btnStartDemo.addEventListener("click", () => runDemo(false));
+    if (els.btnRerunDemoSize) {
+      els.btnRerunDemoSize.addEventListener("click", () => runDemo(false));
+    }
+    if (els.btnTryDemo) {
+      els.btnTryDemo.addEventListener("click", () => {
+        if (state.mode === "demo") {
+          switchToLanding();
+        } else {
+          runDemo(false);
+        }
+      });
+    }
+    if (els.btnStartDemo) {
+      els.btnStartDemo.addEventListener("click", () => runDemo(false));
+    }
     if (els.btnDemoBreak) {
       els.btnDemoBreak.addEventListener("click", breakDemoDataFlow);
     }
@@ -2000,7 +2039,6 @@
       els.btnDemoValidate.addEventListener("click", validateDemoOnlyFlow);
     }
     els.btnResetDemo.addEventListener("click", resetDemoFlow);
-    els.btnResetDemoTop.addEventListener("click", resetDemoFlow);
     els.btnEnterMode1.addEventListener("click", () => enterMode("mode1"));
     els.btnEnterMode2.addEventListener("click", () => enterMode("mode2"));
     els.linkChangeMode.addEventListener("click", switchToLanding);

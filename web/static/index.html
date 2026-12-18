@@ -4,10 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Database Migration Validator</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261215" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
+  <!-- Persistent Global Header Bar (visible on landing and all workspace modes) -->
+  <nav class="top-nav" aria-label="Main navigation">
+    <div class="top-nav-left">
+      <span class="logo-badge" aria-hidden="true">DB</span>
+      <span class="top-nav-title">Database Migration Validator</span>
+      <a href="#choose-setup" id="link-change-mode" class="change-mode-link hidden">← Change mode</a>
+      <span class="mode-pill hidden" id="active-mode-pill"></span>
+      <span class="mode-badge-demo hidden" id="demo-mode-badge">Demo mode</span>
+    </div>
+    <div class="top-nav-right">
+      <button type="button" id="btn-try-demo" class="btn btn-try-demo">Try demo</button>
+    </div>
+  </nav>
+
   <!-- Landing View: Choose your setup -->
   <div id="landing-view" class="landing-shell">
     <div class="landing-container">
@@ -26,14 +40,6 @@
       <section class="hero-card" aria-labelledby="hero-title">
         <div class="hero-badge">Recommended quick start</div>
         <h2 id="hero-title">Try the demo: no database needed</h2>
-        <div class="demo-size-picker" id="demo-size-picker" role="group" aria-label="Demo dataset size">
-          <button type="button" class="size-pill active" data-size="small">Small (Default · 3,030 rows)</button>
-          <button type="button" class="size-pill" data-size="medium">Medium (~15,000 rows)</button>
-          <button type="button" class="size-pill" data-size="large">Large (50,000+ rows)</button>
-        </div>
-        <p class="hero-planned-note" id="demo-size-planned-note">
-          3,030 sample rows will be created across 10 tables (finishes in a few seconds).
-        </p>
         <button type="button" id="btn-start-demo" class="btn btn-hero">
           Start demo
         </button>
@@ -71,23 +77,6 @@
 
   <!-- Workspace View (all modes after landing) -->
   <div id="workspace-view" class="workspace-shell hidden">
-    <!-- Persistent Top Bar with "Change mode" link -->
-    <nav class="top-nav">
-      <div class="top-nav-left">
-        <span class="logo-badge">DB</span>
-        <span class="top-nav-title">Database Migration Validator</span>
-        <span class="mode-pill" id="active-mode-pill">Demo Mode</span>
-      </div>
-      <div class="top-nav-right">
-        <button type="button" id="btn-reset-demo-top" class="btn btn-xs btn-outline hidden">
-          Reset demo
-        </button>
-        <a href="#choose-setup" id="link-change-mode" class="change-mode-link">
-          ← Change mode
-        </a>
-      </div>
-    </nav>
-
     <div id="app-shell" class="app-shell">
       <!-- Sidebar Configuration (Mode 1 & Mode 2) -->
       <aside id="sidebar" class="sidebar hidden">
@@ -274,6 +263,24 @@
             History
           </button>
         </div>
+
+        <!-- Mode 3 Dataset Size Selector Bar -->
+        <section class="card demo-size-bar hidden" id="demo-size-bar" aria-label="Demo dataset size">
+          <div class="demo-size-bar-row">
+            <div>
+              <strong>Dataset size:</strong>
+              <span class="muted-small" id="demo-size-planned-note">3,030 sample rows across 10 tables</span>
+            </div>
+            <div class="demo-size-controls">
+              <div class="demo-size-picker" id="demo-size-picker" role="group" aria-label="Demo dataset size">
+                <button type="button" class="size-pill active" data-size="small">Small (Default · 3,030)</button>
+                <button type="button" class="size-pill" data-size="medium">Medium (~15k rows)</button>
+                <button type="button" class="size-pill" data-size="large">Large (50,000+ rows)</button>
+              </div>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-rerun-demo-size">Run selected size</button>
+            </div>
+          </div>
+        </section>
 
         <!-- Demo Step-by-Step Progress Card -->
         <section class="card progress-card hidden" id="progress-panel">
@@ -836,6 +843,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261215"></script>
+  <script src="/static/app.js?v=20261218"></script>
 </body>
 </html>
