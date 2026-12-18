@@ -22,7 +22,7 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261218b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218c" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -36,6 +36,26 @@
       <span class="mode-badge-demo hidden" id="demo-mode-badge">Demo mode</span>
     </div>
     <div class="top-nav-right">
+      <div id="auth-nav-logged-out" class="auth-nav-group">
+        <button type="button" id="btn-nav-login" class="btn btn-outline btn-nav-auth">Log in</button>
+        <button type="button" id="btn-nav-register" class="btn btn-primary btn-nav-auth">Register</button>
+      </div>
+      <div id="auth-nav-logged-in" class="user-menu-wrap hidden">
+        <button
+          type="button"
+          id="btn-user-menu"
+          class="btn btn-outline user-menu-btn"
+          aria-haspopup="menu"
+          aria-expanded="false"
+        >
+          <span id="nav-user-display-name">Account</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+        <div id="user-menu-dropdown" class="user-menu-dropdown hidden" role="menu">
+          <button type="button" id="btn-nav-profile" class="user-menu-item" role="menuitem">Profile</button>
+          <button type="button" id="btn-nav-logout" class="user-menu-item user-menu-item-danger" role="menuitem">Log out</button>
+        </div>
+      </div>
       <button
         type="button"
         id="btn-theme-toggle"
@@ -101,7 +121,237 @@
       <p class="landing-demo-hint">
         Just want to look around? Click Try demo in the top right. No database needed.
       </p>
+
+      <div id="auth-mode-gate-alert" class="auth-gate-banner hidden" role="status">
+        <p id="auth-mode-gate-text">Please log in to use this mode. You can try the demo without an account.</p>
+        <div class="auth-gate-actions">
+          <button type="button" id="btn-gate-login" class="btn btn-primary">Log in</button>
+          <button type="button" id="btn-gate-register" class="btn btn-outline">Register</button>
+          <button type="button" id="btn-gate-demo" class="btn btn-try-demo">Try demo</button>
+        </div>
+      </div>
     </div>
+  </div>
+
+  <!-- Authentication & Profile Views -->
+  <div id="auth-views-shell" class="auth-shell hidden">
+    <!-- Login View -->
+    <section id="view-login" class="auth-card card hidden" aria-labelledby="login-heading">
+      <h2 id="login-heading">Log in</h2>
+      <p class="muted-small">Sign in with your verified account to access Mode 1 and Mode 2.</p>
+      <div id="login-feedback" class="auth-feedback hidden" role="alert"></div>
+      <form id="form-login" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="login-email">Email</label>
+          <input type="email" id="login-email" class="input" autocomplete="email" required />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="login-password" class="input" autocomplete="current-password" required />
+            <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="login-password" aria-label="Show password">Show</button>
+          </div>
+        </div>
+        <div class="auth-actions-row">
+          <button type="submit" id="btn-login-submit" class="btn btn-primary">Log in</button>
+          <button type="button" id="btn-login-resend" class="btn btn-outline hidden">Resend verification email</button>
+        </div>
+      </form>
+      <div class="auth-links-row">
+        <button type="button" id="btn-goto-forgot" class="btn-link">Forgot password?</button>
+        <button type="button" id="btn-goto-register" class="btn-link">Create an account</button>
+      </div>
+    </section>
+
+    <!-- Register View -->
+    <section id="view-register" class="auth-card card hidden" aria-labelledby="register-heading">
+      <h2 id="register-heading">Create an account</h2>
+      <p class="muted-small">Register with your email address. Verification is required before logging in.</p>
+      <div id="register-feedback" class="auth-feedback hidden" role="alert"></div>
+      <form id="form-register" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="register-email">Email</label>
+          <input type="email" id="register-email" class="input" autocomplete="email" required />
+        </div>
+        <div class="form-group">
+          <label for="register-display-name">Display name</label>
+          <input type="text" id="register-display-name" class="input" maxlength="60" autocomplete="name" required />
+        </div>
+        <div class="form-group">
+          <label for="register-password">Password</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="register-password" class="input" minlength="10" maxlength="128" autocomplete="new-password" required />
+            <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="register-password" aria-label="Show password">Show</button>
+          </div>
+          <p id="register-pw-strength" class="pw-strength-hint">Use at least 10 characters with a mix of letters, numbers, or symbols.</p>
+        </div>
+        <div class="auth-actions-row">
+          <button type="submit" id="btn-register-submit" class="btn btn-primary">Register</button>
+        </div>
+      </form>
+      <div class="auth-links-row">
+        <button type="button" id="btn-goto-login-from-reg" class="btn-link">Already registered? Log in</button>
+      </div>
+    </section>
+
+    <!-- Check Your Email View -->
+    <section id="view-check-email" class="auth-card card hidden" aria-labelledby="check-email-heading">
+      <h2 id="check-email-heading">Check your email</h2>
+      <p id="check-email-message">
+        If this email can be registered, we sent a verification link that expires in 24 hours.
+      </p>
+      <div id="check-email-feedback" class="auth-feedback hidden" role="alert"></div>
+      <div class="auth-actions-row">
+        <button type="button" id="btn-check-resend" class="btn btn-outline">Resend verification email</button>
+        <button type="button" id="btn-check-back-login" class="btn btn-primary">Back to Log in</button>
+      </div>
+    </section>
+
+    <!-- Email Verification / Email Change Result View -->
+    <section id="view-verify-result" class="auth-card card hidden" aria-labelledby="verify-result-heading">
+      <h2 id="verify-result-heading">Email verification</h2>
+      <div id="verify-result-feedback" class="auth-feedback" role="status">Verifying link...</div>
+      <div class="auth-actions-row">
+        <button type="button" id="btn-verify-goto-login" class="btn btn-primary">Go to Log in</button>
+        <button type="button" id="btn-verify-goto-home" class="btn btn-outline">Back to Home</button>
+      </div>
+    </section>
+
+    <!-- Forgot Password View -->
+    <section id="view-forgot-password" class="auth-card card hidden" aria-labelledby="forgot-heading">
+      <h2 id="forgot-heading">Forgot password</h2>
+      <p class="muted-small">Enter your email address and we will send password reset instructions if an account exists.</p>
+      <div id="forgot-feedback" class="auth-feedback hidden" role="alert"></div>
+      <form id="form-forgot" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="forgot-email">Email</label>
+          <input type="email" id="forgot-email" class="input" autocomplete="email" required />
+        </div>
+        <div class="auth-actions-row">
+          <button type="submit" id="btn-forgot-submit" class="btn btn-primary">Send reset link</button>
+        </div>
+      </form>
+      <div class="auth-links-row">
+        <button type="button" id="btn-goto-login-from-forgot" class="btn-link">Back to Log in</button>
+      </div>
+    </section>
+
+    <!-- Reset Password View -->
+    <section id="view-reset-password" class="auth-card card hidden" aria-labelledby="reset-pw-heading">
+      <h2 id="reset-pw-heading">Reset password</h2>
+      <p class="muted-small">Choose a new password (10–128 characters). All existing sessions will be signed out.</p>
+      <div id="reset-feedback" class="auth-feedback hidden" role="alert"></div>
+      <form id="form-reset-password" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="reset-new-password">New password</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="reset-new-password" class="input" minlength="10" maxlength="128" autocomplete="new-password" required />
+            <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="reset-new-password" aria-label="Show password">Show</button>
+          </div>
+          <p id="reset-pw-strength" class="pw-strength-hint">Use at least 10 characters.</p>
+        </div>
+        <div class="form-group">
+          <label for="reset-confirm-password">Confirm new password</label>
+          <div class="pw-input-wrap">
+            <input type="password" id="reset-confirm-password" class="input" minlength="10" maxlength="128" autocomplete="new-password" required />
+            <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="reset-confirm-password" aria-label="Show password">Show</button>
+          </div>
+        </div>
+        <div class="auth-actions-row">
+          <button type="submit" id="btn-reset-submit" class="btn btn-primary">Reset password</button>
+        </div>
+      </form>
+      <div class="auth-links-row">
+        <button type="button" id="btn-goto-login-from-reset" class="btn-link">Back to Log in</button>
+      </div>
+    </section>
+
+    <!-- Profile View (4 Separate Sections) -->
+    <section id="view-profile" class="profile-shell hidden" aria-labelledby="profile-heading">
+      <div class="profile-top-row">
+        <div>
+          <h2 id="profile-heading">Your Profile</h2>
+          <p class="muted-small" id="profile-account-summary"></p>
+        </div>
+        <button type="button" id="btn-profile-back" class="btn btn-outline">← Back to Setup</button>
+      </div>
+
+      <div class="profile-sections-grid">
+        <!-- 1. Display Name -->
+        <section class="card profile-section" aria-labelledby="profile-name-heading">
+          <h3 id="profile-name-heading">Display Name</h3>
+          <p class="muted-small">Shown in the header and across your migration activity.</p>
+          <div id="profile-name-feedback" class="auth-feedback hidden" role="status"></div>
+          <form id="form-profile-name" class="auth-form" novalidate>
+            <div class="form-group">
+              <label for="profile-display-name">Display name (1–60 characters)</label>
+              <input type="text" id="profile-display-name" class="input" maxlength="60" required />
+            </div>
+            <button type="submit" class="btn btn-primary">Save display name</button>
+          </form>
+        </section>
+
+        <!-- 2. Change Email -->
+        <section class="card profile-section" aria-labelledby="profile-email-heading">
+          <h3 id="profile-email-heading">Change Email</h3>
+          <p class="muted-small">
+            Current email: <strong id="profile-current-email"></strong>. Your current email remains active until the new address is confirmed.
+          </p>
+          <div id="profile-email-feedback" class="auth-feedback hidden" role="status"></div>
+          <form id="form-profile-email" class="auth-form" novalidate>
+            <div class="form-group">
+              <label for="profile-new-email">New email address</label>
+              <input type="email" id="profile-new-email" class="input" autocomplete="email" required />
+            </div>
+            <div class="form-group">
+              <label for="profile-email-current-pw">Current password</label>
+              <div class="pw-input-wrap">
+                <input type="password" id="profile-email-current-pw" class="input" autocomplete="current-password" required />
+                <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="profile-email-current-pw" aria-label="Show password">Show</button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Send confirmation email</button>
+          </form>
+        </section>
+
+        <!-- 3. Change Password -->
+        <section class="card profile-section" aria-labelledby="profile-pw-heading">
+          <h3 id="profile-pw-heading">Change Password</h3>
+          <p class="muted-small">Changing your password signs out all other active sessions.</p>
+          <div id="profile-pw-feedback" class="auth-feedback hidden" role="status"></div>
+          <form id="form-profile-password" class="auth-form" novalidate>
+            <div class="form-group">
+              <label for="profile-current-password">Current password</label>
+              <div class="pw-input-wrap">
+                <input type="password" id="profile-current-password" class="input" autocomplete="current-password" required />
+                <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="profile-current-password" aria-label="Show password">Show</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="profile-new-password">New password</label>
+              <div class="pw-input-wrap">
+                <input type="password" id="profile-new-password" class="input" minlength="10" maxlength="128" autocomplete="new-password" required />
+                <button type="button" class="btn btn-xs btn-outline btn-pw-toggle" data-pw-target="profile-new-password" aria-label="Show password">Show</button>
+              </div>
+              <p id="profile-pw-strength" class="pw-strength-hint">Use 10–128 characters.</p>
+            </div>
+            <div class="auth-actions-row">
+              <button type="submit" class="btn btn-primary">Update password</button>
+              <button type="button" id="btn-logout-all-devices" class="btn btn-outline">Log out all devices</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- 4. Danger Zone -->
+        <section class="card profile-section danger-zone-card" aria-labelledby="profile-danger-heading">
+          <h3 id="profile-danger-heading">Danger Zone</h3>
+          <p class="muted-small">
+            Deleting your account permanently disables login, anonymizes your email and display name, and revokes all active sessions.
+          </p>
+          <button type="button" id="btn-open-delete-account" class="btn btn-danger-outline">Delete account</button>
+        </section>
+      </div>
+    </section>
   </div>
 
   <!-- Workspace View (all modes after landing) -->
@@ -872,6 +1122,31 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261218b"></script>
+  <!-- Delete Account Confirmation Modal -->
+  <div id="delete-account-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-card">
+      <h3 id="delete-modal-title">Delete your account?</h3>
+      <p class="muted-small">
+        Your profile will be anonymized and all sessions revoked. Type <strong>DELETE</strong> and enter your current password to confirm.
+      </p>
+      <div id="delete-modal-feedback" class="auth-feedback hidden" role="alert"></div>
+      <form id="form-delete-account" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="delete-current-password">Current password</label>
+          <input type="password" id="delete-current-password" class="input" autocomplete="current-password" required />
+        </div>
+        <div class="form-group">
+          <label for="delete-confirm-word">Type DELETE to confirm</label>
+          <input type="text" id="delete-confirm-word" class="input" placeholder="DELETE" required />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-delete-cancel" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="btn-delete-confirm" class="btn btn-danger">Delete my account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261218c"></script>
 </body>
 </html>

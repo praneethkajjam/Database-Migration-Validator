@@ -34,7 +34,44 @@
     barChart: null,
     pollTimer: null,
     busy: false,
+    authUser: null,
+    authRequired: false,
+    csrfToken: "",
+    pendingAuthEmail: "",
+    activeAuthView: null,
+    resetToken: "",
   };
+
+  function getCookieValue(name) {
+    const prefix = `${name}=`;
+    const parts = document.cookie ? document.cookie.split(";") : [];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      }
+    }
+    return "";
+  }
+
+  function getCsrfToken() {
+    return state.csrfToken || getCookieValue("dbm_csrf") || "";
+  }
+
+  const nativeFetch = window.fetch.bind(window);
+  async function fetch(url, options = {}) {
+    const opts = { credentials: "same-origin", ...options };
+    const method = String(opts.method || "GET").toUpperCase();
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+      const headers = new Headers(opts.headers || {});
+      const tok = getCsrfToken();
+      if (tok && !headers.has("X-CSRF-Token")) {
+        headers.set("X-CSRF-Token", tok);
+      }
+      opts.headers = headers;
+    }
+    return nativeFetch(url, opts);
+  }
 
   const els = {
     landingView: document.getElementById("landing-view"),
@@ -241,6 +278,83 @@
     btnCopyTgtSql: document.getElementById("btn-copy-tgt-sql"),
     btnDownloadVerifySql: document.getElementById("btn-download-verify-sql"),
     btnDownloadSampleSql: document.getElementById("btn-download-sample-sql"),
+
+    // Auth & Profile elements
+    authNavLoggedOut: document.getElementById("auth-nav-logged-out"),
+    authNavLoggedIn: document.getElementById("auth-nav-logged-in"),
+    btnNavLogin: document.getElementById("btn-nav-login"),
+    btnNavRegister: document.getElementById("btn-nav-register"),
+    btnUserMenu: document.getElementById("btn-user-menu"),
+    navUserDisplayName: document.getElementById("nav-user-display-name"),
+    userMenuDropdown: document.getElementById("user-menu-dropdown"),
+    btnNavProfile: document.getElementById("btn-nav-profile"),
+    btnNavLogout: document.getElementById("btn-nav-logout"),
+    authModeGateAlert: document.getElementById("auth-mode-gate-alert"),
+    btnGateLogin: document.getElementById("btn-gate-login"),
+    btnGateRegister: document.getElementById("btn-gate-register"),
+    btnGateDemo: document.getElementById("btn-gate-demo"),
+    authViewsShell: document.getElementById("auth-views-shell"),
+    viewLogin: document.getElementById("view-login"),
+    viewRegister: document.getElementById("view-register"),
+    viewCheckEmail: document.getElementById("view-check-email"),
+    viewVerifyResult: document.getElementById("view-verify-result"),
+    viewForgotPassword: document.getElementById("view-forgot-password"),
+    viewResetPassword: document.getElementById("view-reset-password"),
+    viewProfile: document.getElementById("view-profile"),
+    formLogin: document.getElementById("form-login"),
+    loginEmail: document.getElementById("login-email"),
+    loginPassword: document.getElementById("login-password"),
+    loginFeedback: document.getElementById("login-feedback"),
+    btnLoginResend: document.getElementById("btn-login-resend"),
+    btnGotoForgot: document.getElementById("btn-goto-forgot"),
+    btnGotoRegister: document.getElementById("btn-goto-register"),
+    formRegister: document.getElementById("form-register"),
+    registerEmail: document.getElementById("register-email"),
+    registerDisplayName: document.getElementById("register-display-name"),
+    registerPassword: document.getElementById("register-password"),
+    registerPwStrength: document.getElementById("register-pw-strength"),
+    registerFeedback: document.getElementById("register-feedback"),
+    btnGotoLoginFromReg: document.getElementById("btn-goto-login-from-reg"),
+    checkEmailMessage: document.getElementById("check-email-message"),
+    checkEmailFeedback: document.getElementById("check-email-feedback"),
+    btnCheckResend: document.getElementById("btn-check-resend"),
+    btnCheckBackLogin: document.getElementById("btn-check-back-login"),
+    verifyResultFeedback: document.getElementById("verify-result-feedback"),
+    btnVerifyGotoLogin: document.getElementById("btn-verify-goto-login"),
+    btnVerifyGotoHome: document.getElementById("btn-verify-goto-home"),
+    formForgot: document.getElementById("form-forgot"),
+    forgotEmail: document.getElementById("forgot-email"),
+    forgotFeedback: document.getElementById("forgot-feedback"),
+    btnGotoLoginFromForgot: document.getElementById("btn-goto-login-from-forgot"),
+    formResetPassword: document.getElementById("form-reset-password"),
+    resetNewPassword: document.getElementById("reset-new-password"),
+    resetConfirmPassword: document.getElementById("reset-confirm-password"),
+    resetPwStrength: document.getElementById("reset-pw-strength"),
+    resetFeedback: document.getElementById("reset-feedback"),
+    btnGotoLoginFromReset: document.getElementById("btn-goto-login-from-reset"),
+    profileAccountSummary: document.getElementById("profile-account-summary"),
+    btnProfileBack: document.getElementById("btn-profile-back"),
+    formProfileName: document.getElementById("form-profile-name"),
+    profileDisplayName: document.getElementById("profile-display-name"),
+    profileNameFeedback: document.getElementById("profile-name-feedback"),
+    profileCurrentEmail: document.getElementById("profile-current-email"),
+    formProfileEmail: document.getElementById("form-profile-email"),
+    profileNewEmail: document.getElementById("profile-new-email"),
+    profileEmailCurrentPw: document.getElementById("profile-email-current-pw"),
+    profileEmailFeedback: document.getElementById("profile-email-feedback"),
+    formProfilePassword: document.getElementById("form-profile-password"),
+    profileCurrentPassword: document.getElementById("profile-current-password"),
+    profileNewPassword: document.getElementById("profile-new-password"),
+    profilePwStrength: document.getElementById("profile-pw-strength"),
+    profilePwFeedback: document.getElementById("profile-pw-feedback"),
+    btnLogoutAllDevices: document.getElementById("btn-logout-all-devices"),
+    btnOpenDeleteAccount: document.getElementById("btn-open-delete-account"),
+    deleteAccountModal: document.getElementById("delete-account-modal"),
+    formDeleteAccount: document.getElementById("form-delete-account"),
+    deleteCurrentPassword: document.getElementById("delete-current-password"),
+    deleteConfirmWord: document.getElementById("delete-confirm-word"),
+    deleteModalFeedback: document.getElementById("delete-modal-feedback"),
+    btnDeleteCancel: document.getElementById("btn-delete-cancel"),
   };
 
   function escapeHtml(value) {
@@ -507,7 +621,7 @@
   }
 
   function updateHeaderState() {
-    const isLanding = !state.mode;
+    const isLanding = !state.mode && !state.activeAuthView;
     const isDemo = state.mode === "demo";
     if (els.linkChangeMode) {
       els.linkChangeMode.classList.toggle("hidden", isLanding);
@@ -516,7 +630,7 @@
       els.demoModeBadge.classList.toggle("hidden", !isDemo);
     }
     if (els.activeModePill) {
-      els.activeModePill.classList.toggle("hidden", isLanding || isDemo);
+      els.activeModePill.classList.toggle("hidden", isLanding || isDemo || Boolean(state.activeAuthView));
     }
     if (els.demoSizeBar) {
       els.demoSizeBar.classList.toggle("hidden", !isDemo);
@@ -525,6 +639,7 @@
       els.btnTryDemo.textContent = isDemo ? "Exit demo" : "Try demo";
       els.btnTryDemo.classList.toggle("is-exit", isDemo);
     }
+    updateAuthNav();
   }
 
   function switchToLanding(event) {
@@ -533,14 +648,28 @@
     setBusy(false);
     showGlobalAlert("");
     state.mode = null;
+    state.activeAuthView = null;
     updateHeaderState();
     updateMode1TabsVisibility();
     syncServerMode("landing");
+    if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
     els.workspaceView.classList.add("hidden");
     els.landingView.classList.remove("hidden");
   }
 
   function enterMode(mode) {
+    if ((mode === "mode1" || mode === "mode2") && state.authRequired && !state.authUser) {
+      if (els.authModeGateAlert) {
+        els.authModeGateAlert.classList.remove("hidden");
+        els.authModeGateAlert.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      return;
+    }
+    if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    if (els.authViewsShell) els.authViewsShell.classList.add("hidden");
+    state.activeAuthView = null;
+
     const prevMode = state.mode;
     stopPolling();
     showGlobalAlert("");
@@ -2171,7 +2300,10 @@
     resetSidebarForms();
     resetMode2Forms();
     initThemeControls();
+    initAuthControls();
+    await refreshAuthState();
     updateHeaderState();
+    await handleInitialAuthRoute();
 
     if (els.demoSizePicker) {
       els.demoSizePicker.querySelectorAll(".size-pill").forEach((btn) => {
@@ -2797,6 +2929,574 @@
       }
     } catch (err) {
       showGlobalAlert(`Could not compare runs: ${err.message}`);
+    }
+  }
+
+  function updateAuthNav() {
+    const loggedIn = Boolean(state.authUser);
+    if (els.authNavLoggedOut) {
+      els.authNavLoggedOut.classList.toggle("hidden", loggedIn);
+    }
+    if (els.authNavLoggedIn) {
+      els.authNavLoggedIn.classList.toggle("hidden", !loggedIn);
+    }
+    if (loggedIn && els.navUserDisplayName) {
+      els.navUserDisplayName.textContent = state.authUser.display_name || "Account";
+    }
+    if (!loggedIn && els.userMenuDropdown) {
+      els.userMenuDropdown.classList.add("hidden");
+      if (els.btnUserMenu) els.btnUserMenu.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function setAuthFeedback(el, message, isSuccess = false) {
+    if (!el) return;
+    el.classList.remove("hidden", "is-error", "is-success");
+    if (!message) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.textContent = message;
+    el.classList.add(isSuccess ? "is-success" : "is-error");
+  }
+
+  function showAuthView(viewName) {
+    stopPolling();
+    setBusy(false);
+    state.mode = null;
+    state.activeAuthView = viewName;
+    if (els.authModeGateAlert) els.authModeGateAlert.classList.add("hidden");
+    els.landingView.classList.add("hidden");
+    els.workspaceView.classList.add("hidden");
+    if (els.authViewsShell) els.authViewsShell.classList.remove("hidden");
+    if (els.userMenuDropdown) {
+      els.userMenuDropdown.classList.add("hidden");
+      if (els.btnUserMenu) els.btnUserMenu.setAttribute("aria-expanded", "false");
+    }
+
+    const viewMap = {
+      login: els.viewLogin,
+      register: els.viewRegister,
+      "check-email": els.viewCheckEmail,
+      "verify-result": els.viewVerifyResult,
+      "forgot-password": els.viewForgotPassword,
+      "reset-password": els.viewResetPassword,
+      profile: els.viewProfile,
+    };
+    Object.entries(viewMap).forEach(([key, sec]) => {
+      if (sec) sec.classList.toggle("hidden", key !== viewName);
+    });
+    if (viewName === "profile") {
+      populateProfileView();
+    }
+    updateHeaderState();
+  }
+
+  function populateProfileView() {
+    if (!state.authUser) {
+      showAuthView("login");
+      return;
+    }
+    if (els.profileDisplayName) {
+      els.profileDisplayName.value = state.authUser.display_name || "";
+    }
+    if (els.profileCurrentEmail) {
+      els.profileCurrentEmail.textContent = state.authUser.email || "";
+    }
+    if (els.profileAccountSummary) {
+      els.profileAccountSummary.textContent = `Signed in as ${state.authUser.display_name} (${state.authUser.email})`;
+    }
+    setAuthFeedback(els.profileNameFeedback, "");
+    setAuthFeedback(els.profileEmailFeedback, "");
+    setAuthFeedback(els.profilePwFeedback, "");
+  }
+
+  function updatePasswordStrengthHint(password, hintEl) {
+    if (!hintEl) return;
+    hintEl.classList.remove("strength-good", "strength-warn");
+    if (!password) {
+      hintEl.textContent = "Use 10–128 characters with a mix of letters, numbers, or symbols.";
+      return;
+    }
+    if (password.length < 10) {
+      hintEl.textContent = `Too short (${password.length}/10 characters minimum).`;
+      hintEl.classList.add("strength-warn");
+      return;
+    }
+    const classes = [
+      /[a-z]/.test(password),
+      /[A-Z]/.test(password),
+      /[0-9]/.test(password),
+      /[^A-Za-z0-9]/.test(password),
+    ].filter(Boolean).length;
+    if (password.length >= 14 && classes >= 3) {
+      hintEl.textContent = "Strength: Strong";
+      hintEl.classList.add("strength-good");
+    } else if (classes >= 2) {
+      hintEl.textContent = "Strength: Good";
+      hintEl.classList.add("strength-good");
+    } else {
+      hintEl.textContent = "Strength: Fair — adding numbers or symbols makes it stronger.";
+      hintEl.classList.add("strength-warn");
+    }
+  }
+
+  async function refreshAuthState() {
+    try {
+      const res = await fetch("/api/auth/me");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.authUser = data.authenticated ? data.user : null;
+      state.authRequired = Boolean(data.auth_required);
+      if (data.csrf_token) {
+        state.csrfToken = data.csrf_token;
+      }
+      updateAuthNav();
+    } catch (_err) {
+      // Non-fatal on initial load
+    }
+  }
+
+  async function verifyEmailFlow(endpoint, token) {
+    showAuthView("verify-result");
+    setAuthFeedback(els.verifyResultFeedback, "Checking verification link...", true);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthFeedback(els.verifyResultFeedback, data.detail || "Verification failed.", false);
+        return;
+      }
+      setAuthFeedback(els.verifyResultFeedback, data.message || "Email confirmed.", true);
+      await refreshAuthState();
+    } catch (_err) {
+      setAuthFeedback(els.verifyResultFeedback, "Unable to reach the server. Please try again.", false);
+    }
+  }
+
+  async function handleInitialAuthRoute() {
+    const hash = window.location.hash || "";
+    const path = window.location.pathname || "/";
+    let route = "";
+    let token = "";
+
+    if (hash.startsWith("#")) {
+      const [hashPath, hashQs] = hash.slice(1).split("?", 2);
+      route = (hashPath || "").replace(/^\/+/, "");
+      token = new URLSearchParams(hashQs || "").get("token") || "";
+    }
+    if (!route && path !== "/") {
+      route = path.replace(/^\/+/, "").split("/")[0];
+      token = new URLSearchParams(window.location.search || "").get("token") || "";
+    }
+
+    if (route === "verify-email" && token) {
+      await verifyEmailFlow("/api/auth/verify-email", token);
+    } else if (route === "confirm-email-change" && token) {
+      await verifyEmailFlow("/api/profile/confirm-email-change", token);
+    } else if (route === "reset-password") {
+      state.resetToken = token;
+      setAuthFeedback(els.resetFeedback, "");
+      showAuthView("reset-password");
+    } else if (route === "login") {
+      showAuthView("login");
+    } else if (route === "register") {
+      showAuthView("register");
+    } else if (route === "forgot-password") {
+      showAuthView("forgot-password");
+    } else if (route === "profile") {
+      if (state.authUser) {
+        showAuthView("profile");
+      } else {
+        showAuthView("login");
+      }
+    } else if (route === "mode1") {
+      enterMode("mode1");
+    } else if (route === "mode2") {
+      enterMode("mode2");
+    }
+  }
+
+  async function resendVerification(email, feedbackEl) {
+    if (!email) {
+      setAuthFeedback(feedbackEl, "Please enter your email address first.", false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setAuthFeedback(
+        feedbackEl,
+        data.message || data.detail || "Unable to resend verification email.",
+        res.ok
+      );
+    } catch (_err) {
+      setAuthFeedback(feedbackEl, "Could not resend verification email. Please try again.", false);
+    }
+  }
+
+  function initAuthControls() {
+    window.addEventListener("hashchange", () => {
+      handleInitialAuthRoute();
+    });
+
+    document.querySelectorAll(".btn-pw-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.getAttribute("data-pw-target");
+        const input = targetId ? document.getElementById(targetId) : null;
+        if (!input) return;
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.textContent = show ? "Hide" : "Show";
+        btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      });
+    });
+
+    if (els.registerPassword) {
+      els.registerPassword.addEventListener("input", () =>
+        updatePasswordStrengthHint(els.registerPassword.value, els.registerPwStrength)
+      );
+    }
+    if (els.resetNewPassword) {
+      els.resetNewPassword.addEventListener("input", () =>
+        updatePasswordStrengthHint(els.resetNewPassword.value, els.resetPwStrength)
+      );
+    }
+    if (els.profileNewPassword) {
+      els.profileNewPassword.addEventListener("input", () =>
+        updatePasswordStrengthHint(els.profileNewPassword.value, els.profilePwStrength)
+      );
+    }
+
+    if (els.btnNavLogin) els.btnNavLogin.addEventListener("click", () => showAuthView("login"));
+    if (els.btnNavRegister) els.btnNavRegister.addEventListener("click", () => showAuthView("register"));
+    if (els.btnGateLogin) els.btnGateLogin.addEventListener("click", () => showAuthView("login"));
+    if (els.btnGateRegister) els.btnGateRegister.addEventListener("click", () => showAuthView("register"));
+    if (els.btnGateDemo) els.btnGateDemo.addEventListener("click", () => runDemo(false));
+
+    if (els.btnUserMenu && els.userMenuDropdown) {
+      els.btnUserMenu.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isHidden = els.userMenuDropdown.classList.toggle("hidden");
+        els.btnUserMenu.setAttribute("aria-expanded", String(!isHidden));
+      });
+      document.addEventListener("click", (e) => {
+        if (
+          !els.userMenuDropdown.classList.contains("hidden") &&
+          !els.authNavLoggedIn.contains(e.target)
+        ) {
+          els.userMenuDropdown.classList.add("hidden");
+          els.btnUserMenu.setAttribute("aria-expanded", "false");
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !els.userMenuDropdown.classList.contains("hidden")) {
+          els.userMenuDropdown.classList.add("hidden");
+          els.btnUserMenu.setAttribute("aria-expanded", "false");
+          els.btnUserMenu.focus();
+        }
+      });
+    }
+
+    if (els.btnNavProfile) els.btnNavProfile.addEventListener("click", () => showAuthView("profile"));
+    if (els.btnProfileBack) els.btnProfileBack.addEventListener("click", switchToLanding);
+    if (els.btnGotoForgot) els.btnGotoForgot.addEventListener("click", () => showAuthView("forgot-password"));
+    if (els.btnGotoRegister) els.btnGotoRegister.addEventListener("click", () => showAuthView("register"));
+    if (els.btnGotoLoginFromReg) els.btnGotoLoginFromReg.addEventListener("click", () => showAuthView("login"));
+    if (els.btnCheckBackLogin) els.btnCheckBackLogin.addEventListener("click", () => showAuthView("login"));
+    if (els.btnVerifyGotoLogin) els.btnVerifyGotoLogin.addEventListener("click", () => showAuthView("login"));
+    if (els.btnVerifyGotoHome) els.btnVerifyGotoHome.addEventListener("click", switchToLanding);
+    if (els.btnGotoLoginFromForgot) els.btnGotoLoginFromForgot.addEventListener("click", () => showAuthView("login"));
+    if (els.btnGotoLoginFromReset) els.btnGotoLoginFromReset.addEventListener("click", () => showAuthView("login"));
+
+    if (els.btnNavLogout) {
+      els.btnNavLogout.addEventListener("click", async () => {
+        try {
+          const res = await fetch("/api/auth/logout", { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (data.csrf_token) state.csrfToken = data.csrf_token;
+        } finally {
+          state.authUser = null;
+          updateAuthNav();
+          switchToLanding();
+        }
+      });
+    }
+
+    if (els.formLogin) {
+      els.formLogin.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.loginFeedback, "");
+        if (els.btnLoginResend) els.btnLoginResend.classList.add("hidden");
+        const email = (els.loginEmail.value || "").trim();
+        const password = els.loginPassword.value || "";
+        state.pendingAuthEmail = email;
+        try {
+          const res = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, password }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.loginFeedback, data.detail || "Unable to log in.", false);
+            if (data.can_resend && els.btnLoginResend) {
+              els.btnLoginResend.classList.remove("hidden");
+            }
+            return;
+          }
+          state.authUser = data.user || null;
+          if (data.csrf_token) state.csrfToken = data.csrf_token;
+          els.loginPassword.value = "";
+          updateAuthNav();
+          switchToLanding();
+        } catch (_err) {
+          setAuthFeedback(els.loginFeedback, "Unable to log in right now. Please try again.", false);
+        }
+      });
+    }
+
+    if (els.btnLoginResend) {
+      els.btnLoginResend.addEventListener("click", () =>
+        resendVerification((els.loginEmail.value || state.pendingAuthEmail || "").trim(), els.loginFeedback)
+      );
+    }
+
+    if (els.formRegister) {
+      els.formRegister.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.registerFeedback, "");
+        const email = (els.registerEmail.value || "").trim();
+        const display_name = (els.registerDisplayName.value || "").trim();
+        const password = els.registerPassword.value || "";
+        try {
+          const res = await fetch("/api/auth/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, display_name, password }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.registerFeedback, data.detail || "Registration failed.", false);
+            return;
+          }
+          state.pendingAuthEmail = email;
+          els.registerPassword.value = "";
+          if (els.checkEmailMessage) {
+            els.checkEmailMessage.textContent =
+              data.message || "If this email can be registered, you will receive a verification message shortly.";
+          }
+          setAuthFeedback(els.checkEmailFeedback, "");
+          showAuthView("check-email");
+        } catch (_err) {
+          setAuthFeedback(els.registerFeedback, "Unable to register right now. Please try again.", false);
+        }
+      });
+    }
+
+    if (els.btnCheckResend) {
+      els.btnCheckResend.addEventListener("click", () =>
+        resendVerification(state.pendingAuthEmail, els.checkEmailFeedback)
+      );
+    }
+
+    if (els.formForgot) {
+      els.formForgot.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.forgotFeedback, "");
+        const email = (els.forgotEmail.value || "").trim();
+        try {
+          const res = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email }),
+          });
+          const data = await res.json().catch(() => ({}));
+          setAuthFeedback(
+            els.forgotFeedback,
+            data.message || data.detail || "Unable to send reset link.",
+            res.ok
+          );
+        } catch (_err) {
+          setAuthFeedback(els.forgotFeedback, "Unable to send reset email right now.", false);
+        }
+      });
+    }
+
+    if (els.formResetPassword) {
+      els.formResetPassword.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.resetFeedback, "");
+        const new_password = els.resetNewPassword.value || "";
+        const confirm = els.resetConfirmPassword.value || "";
+        if (new_password !== confirm) {
+          setAuthFeedback(els.resetFeedback, "Passwords do not match.", false);
+          return;
+        }
+        try {
+          const res = await fetch("/api/auth/reset-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: state.resetToken, new_password }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.resetFeedback, data.detail || "Unable to reset password.", false);
+            return;
+          }
+          els.resetNewPassword.value = "";
+          els.resetConfirmPassword.value = "";
+          state.resetToken = "";
+          setAuthFeedback(els.resetFeedback, data.message || "Password reset complete.", true);
+        } catch (_err) {
+          setAuthFeedback(els.resetFeedback, "Unable to reset password right now.", false);
+        }
+      });
+    }
+
+    if (els.formProfileName) {
+      els.formProfileName.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.profileNameFeedback, "");
+        try {
+          const res = await fetch("/api/profile", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ display_name: (els.profileDisplayName.value || "").trim() }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.profileNameFeedback, data.detail || "Could not update display name.", false);
+            return;
+          }
+          state.authUser = data.user || state.authUser;
+          updateAuthNav();
+          populateProfileView();
+          setAuthFeedback(els.profileNameFeedback, "Display name updated.", true);
+        } catch (_err) {
+          setAuthFeedback(els.profileNameFeedback, "Unable to update display name.", false);
+        }
+      });
+    }
+
+    if (els.formProfileEmail) {
+      els.formProfileEmail.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.profileEmailFeedback, "");
+        try {
+          const res = await fetch("/api/profile/change-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              new_email: (els.profileNewEmail.value || "").trim(),
+              current_password: els.profileEmailCurrentPw.value || "",
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.profileEmailFeedback, data.detail || "Could not request email change.", false);
+            return;
+          }
+          els.profileEmailCurrentPw.value = "";
+          els.profileNewEmail.value = "";
+          setAuthFeedback(els.profileEmailFeedback, data.message || "Confirmation link sent.", true);
+        } catch (_err) {
+          setAuthFeedback(els.profileEmailFeedback, "Unable to request email change.", false);
+        }
+      });
+    }
+
+    if (els.formProfilePassword) {
+      els.formProfilePassword.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.profilePwFeedback, "");
+        try {
+          const res = await fetch("/api/profile/change-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              current_password: els.profileCurrentPassword.value || "",
+              new_password: els.profileNewPassword.value || "",
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.profilePwFeedback, data.detail || "Could not change password.", false);
+            return;
+          }
+          els.profileCurrentPassword.value = "";
+          els.profileNewPassword.value = "";
+          updatePasswordStrengthHint("", els.profilePwStrength);
+          setAuthFeedback(els.profilePwFeedback, data.message || "Password updated.", true);
+        } catch (_err) {
+          setAuthFeedback(els.profilePwFeedback, "Unable to change password.", false);
+        }
+      });
+    }
+
+    if (els.btnLogoutAllDevices) {
+      els.btnLogoutAllDevices.addEventListener("click", async () => {
+        try {
+          const res = await fetch("/api/auth/logout-all", { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (data.csrf_token) state.csrfToken = data.csrf_token;
+        } finally {
+          state.authUser = null;
+          updateAuthNav();
+          showAuthView("login");
+        }
+      });
+    }
+
+    if (els.btnOpenDeleteAccount && els.deleteAccountModal) {
+      els.btnOpenDeleteAccount.addEventListener("click", () => {
+        setAuthFeedback(els.deleteModalFeedback, "");
+        if (els.deleteCurrentPassword) els.deleteCurrentPassword.value = "";
+        if (els.deleteConfirmWord) els.deleteConfirmWord.value = "";
+        els.deleteAccountModal.classList.remove("hidden");
+      });
+    }
+    if (els.btnDeleteCancel && els.deleteAccountModal) {
+      els.btnDeleteCancel.addEventListener("click", () => {
+        els.deleteAccountModal.classList.add("hidden");
+      });
+    }
+    if (els.formDeleteAccount) {
+      els.formDeleteAccount.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setAuthFeedback(els.deleteModalFeedback, "");
+        try {
+          const res = await fetch("/api/profile", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              current_password: els.deleteCurrentPassword.value || "",
+              confirm_text: (els.deleteConfirmWord.value || "").trim(),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAuthFeedback(els.deleteModalFeedback, data.detail || "Could not delete account.", false);
+            return;
+          }
+          if (data.csrf_token) state.csrfToken = data.csrf_token;
+          state.authUser = null;
+          els.deleteAccountModal.classList.add("hidden");
+          updateAuthNav();
+          switchToLanding();
+        } catch (_err) {
+          setAuthFeedback(els.deleteModalFeedback, "Unable to delete account right now.", false);
+        }
+      });
     }
   }
 
