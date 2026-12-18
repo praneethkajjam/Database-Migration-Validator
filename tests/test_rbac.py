@@ -62,6 +62,9 @@ class _FakeExecuteResult:
     def all(self):
         return list(self._rows)
 
+    def scalar(self):
+        return self._rows[0] if self._rows else 0
+
     def scalar_one_or_none(self):
         return self._rows[0] if self._rows else None
 

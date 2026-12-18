@@ -532,7 +532,7 @@ def test_activity_query_endpoints_immutability_filters_and_rbac(monkeypatch):
 
     from audit import router as audit_router_mod
 
-    def _mock_query_activity(_db, *, user_id=None, event_type=None, status=None, date_from=None, date_to=None, page=1, page_size=20):
+    def _mock_query_activity(_db, *, user_id=None, event_type=None, status=None, search=None, date_from=None, date_to=None, page=1, page_size=20, **_extra):
         rows = list(all_acts)
         if user_id is not None:
             rows = [r for r in rows if r.user_id == user_id]

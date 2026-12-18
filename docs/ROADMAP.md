@@ -26,8 +26,8 @@ This document tracks the 10-phase upgrade of **Database Migration Validator** fr
 5. **[Done] Phase 5 — Activity tracking & audit logging**
    Extended `activity_logs` via Alembic migration `20261218_0002` with dialects, timestamps, duration, table/row counts, `validation_summary`, `error_summary`, and append-only immutability guards; built `audit/` (`sanitizer.py`, `service.py`, `router.py`) tracking auth/profile, DB connection tests, migrations, validations, and admin/owner actions with protected paginated user/admin query and stats APIs.
 
-6. **Phase 6 — Admin dashboard**
-   Provide totals and active user counts, migration attempt/success/failure metrics, user management, per-user activity, full searchable/filterable activity history, and `OWNER`-only administrator management.
+6. **[Done] Phase 6 — Admin dashboard**
+   Implemented `GET /api/admin/overview`, `GET /api/admin/migrations` (+ detail), enhanced `GET /api/admin/users` (search/role/status filters + bulk migration counts, zero N+1), and responsive sidebar-navigated Admin Dashboard UI (`Overview`, `User Management`, `Migration Monitoring`, `Activity Logs`, and `OWNER`-only `Administrator Management`) with loading, empty, error, and detail modal states.
 
 7. **Phase 7 — User dashboard**
    Provide a user profile page with edit form, personal migration history, run statuses, validation details, and database operation history.
