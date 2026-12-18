@@ -50,11 +50,14 @@ def test_static_assets_and_defaults() -> None:
     resp = client.get("/")
     assert resp.status_code == 200
     assert "Choose your setup" in resp.text
-    assert "Try the demo: no database needed" in resp.text
-    assert "Start demo" in resp.text
-    assert "Takes about 30 seconds. Nothing is installed or changed on your computer." in resp.text
+    assert "Try demo" in resp.text
+    assert "Try the demo: no database needed" not in resp.text
+    assert "Start demo" not in resp.text
     assert "I have my own database" in resp.text
+    assert "Migrate between your own databases and check the results. Includes run history." in resp.text
     assert "I have a database server but no data" in resp.text
+    assert "Create sample test databases on your server and try a migration safely." in resp.text
+    assert "Just want to look around? Click Try demo in the top right. No database needed." in resp.text
     assert "Change mode" in resp.text
     assert "Select database type" in resp.text
     assert "Check it manually" in resp.text
@@ -1218,6 +1221,48 @@ def test_demo_size_presets_break_data_validate_only_and_no_history(tmp_path: Pat
 
     client.post("/api/mode", json={"mode": "mode1"})
     assert client.get("/api/history").json()["runs"] == []
+
+
+def test_header_two_card_landing_and_history_visibility() -> None:
+    import re
+
+    client = TestClient(app)
+    html = client.get("/").text
+    js = client.get("/static/app.js").text
+
+    # 1. Persistent header appears outside landing-view & workspace-view (so it's on every page)
+    nav_pos = html.index('class="top-nav"')
+    landing_pos = html.index('id="landing-view"')
+    workspace_pos = html.index('id="workspace-view"')
+    assert nav_pos < landing_pos < workspace_pos
+    assert 'id="btn-try-demo"' in html[nav_pos:landing_pos]
+    assert "Try demo" in html[nav_pos:landing_pos]
+
+    # 2. Landing page has exactly TWO mode cards and no demo hero card
+    landing_section = html[landing_pos:workspace_pos]
+    cards = re.findall(r'<section\s+class="mode-card"', landing_section)
+    assert len(cards) == 2
+    assert 'id="card-mode-1"' in landing_section
+    assert 'id="card-mode-2"' in landing_section
+    assert "hero-card" not in html
+    assert "Just want to look around? Click Try demo in the top right. No database needed." in landing_section
+
+    # 3. Exit demo & Demo mode badge wiring in app.js
+    assert '"Exit demo"' in js
+    assert "Demo mode" in html[nav_pos:landing_pos]
+
+    # 4. History tab UI is gated to Mode 1 in JS, and API rejects Mode 2 and Demo
+    assert 'const isMode1 = state.mode === "mode1";' in js
+    assert 'els.mode1TabsBar.classList.toggle("hidden", !isMode1)' in js
+
+    assert client.post("/api/mode", json={"mode": "mode2"}).status_code == 200
+    assert client.get("/api/history").status_code == 403
+
+    assert client.post("/api/mode", json={"mode": "demo"}).status_code == 200
+    assert client.get("/api/history").status_code == 403
+
+    assert client.post("/api/mode", json={"mode": "mode1"}).status_code == 200
+    assert client.get("/api/history").status_code == 200
 
 
 
