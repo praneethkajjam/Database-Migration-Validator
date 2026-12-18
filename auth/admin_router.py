@@ -17,17 +17,15 @@ from auth.rbac import (
     ROLE_OWNER,
     ROLE_USER,
     VALID_ROLES,
-    assert_owns_resource,
     get_rbac_db,
     require_admin,
-    require_authenticated_user,
     require_owner,
     set_user_active_status,
     set_user_role,
 )
 from auth.service import extract_client_ip, user_public_dict
 from platform_db.config import get_settings
-from platform_db.models import ActivityLog, MigrationHistory, User, UserSession
+from platform_db.models import ActivityLog, User, UserSession
 
 router = APIRouter(tags=["rbac"])
 
@@ -51,31 +49,6 @@ def _admin_user_dict(user: User, *, migration_count: int = 0) -> dict[str, Any]:
     data["is_deleted"] = user.deleted_at is not None
     data["migration_count"] = int(migration_count)
     return data
-
-
-def _migration_history_dict(row: MigrationHistory) -> dict[str, Any]:
-    """Sanitized MigrationHistory payload for user-scoped queries."""
-    return {
-        "id": str(row.id),
-        "user_id": str(row.user_id),
-        "run_type": row.run_type,
-        "mode": row.mode,
-        "source_db_type": row.source_db_type,
-        "target_db_type": row.target_db_type,
-        "source_db_name": row.source_db_name,
-        "target_db_name": row.target_db_name,
-        "same_server": bool(row.same_server),
-        "status": row.status,
-        "total_tables": row.total_tables,
-        "correct_tables": row.correct_tables,
-        "partial_tables": row.partial_tables,
-        "failed_tables": row.failed_tables,
-        "rows_processed": row.rows_processed,
-        "started_at": row.started_at.isoformat() if row.started_at else None,
-        "finished_at": row.finished_at.isoformat() if row.finished_at else None,
-        "duration_ms": row.duration_ms,
-        "table_results": list(row.table_results or []),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -317,42 +290,3 @@ def owner_remove_admin(
     )
     db.commit()
     return {"ok": True, "user": _admin_user_dict(updated)}
-
-
-# ---------------------------------------------------------------------------
-# User-Isolated Protected Resource Routes
-# ---------------------------------------------------------------------------
-
-
-@router.get("/api/user/migrations")
-def list_own_migrations(
-    auth_ctx: tuple[UserSession, User] = Depends(require_authenticated_user),
-    db: Session = Depends(get_rbac_db),
-) -> dict[str, Any]:
-    """List only the authenticated user's own migration_history records."""
-    _, current_user = auth_ctx
-    rows = (
-        db.execute(
-            select(MigrationHistory)
-            .where(MigrationHistory.user_id == current_user.id)
-            .order_by(MigrationHistory.started_at.desc())
-        )
-        .scalars()
-        .all()
-    )
-    return {"migrations": [_migration_history_dict(r) for r in rows]}
-
-
-@router.get("/api/user/migrations/{migration_id}")
-def get_own_migration(
-    migration_id: uuid.UUID,
-    auth_ctx: tuple[UserSession, User] = Depends(require_authenticated_user),
-    db: Session = Depends(get_rbac_db),
-) -> dict[str, Any]:
-    """Fetch one migration_history record, verifying server-side ownership."""
-    _, current_user = auth_ctx
-    row = db.get(MigrationHistory, migration_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Migration record not found.")
-    assert_owns_resource(current_user, row.user_id)
-    return {"migration": _migration_history_dict(row)}

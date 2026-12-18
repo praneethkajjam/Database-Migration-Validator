@@ -61,10 +61,23 @@ def _validate_date_range(date_from: str | None, date_to: str | None) -> tuple[da
 # ---------------------------------------------------------------------------
 
 
+_DB_ACTIVITY_TYPES: list[str] = [
+    "DB_CONNECT_SOURCE",
+    "DB_CONNECT_TARGET",
+    "DB_CONNECT_SERVER",
+    "MIGRATION_STARTED",
+    "MIGRATION_COMPLETED",
+    "VALIDATION_STARTED",
+    "VALIDATION_COMPLETED",
+]
+
+
 @router.get("/api/user/activity")
 def list_user_activity(
+    category: str | None = Query(default=None, max_length=24),
     event_type: str | None = Query(default=None, max_length=64),
     status: str | None = Query(default=None, max_length=32),
+    search: str | None = Query(default=None, max_length=120),
     date_from: str | None = Query(default=None, max_length=40),
     date_to: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1),
@@ -74,12 +87,17 @@ def list_user_activity(
 ) -> dict[str, Any]:
     """List only the authenticated user's own paginated activity history."""
     _, current_user = auth_ctx
+    norm_category = (category or "").strip().lower()
+    if norm_category and norm_category not in {"all", "database"}:
+        raise HTTPException(status_code=400, detail="category must be 'database' or 'all'.")
     dt_from, dt_to = _validate_date_range(date_from, date_to)
     return query_activity_logs(
         db,
         user_id=current_user.id,
         event_type=event_type,
+        event_types=_DB_ACTIVITY_TYPES if (norm_category == "database" and not event_type) else None,
         status=status,
+        search=search,
         date_from=dt_from,
         date_to=dt_to,
         page=page,

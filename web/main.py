@@ -70,10 +70,13 @@ from platform_db.config import (  # noqa: E402
 )
 from platform_db.database import check_platform_db_health, get_session_factory  # noqa: E402
 from audit.router import router as activity_router  # noqa: E402
+from audit.sanitizer import sanitize_error_message  # noqa: E402
 from audit.service import log_activity  # noqa: E402
 from auth.admin_router import router as admin_router  # noqa: E402
 from auth.rbac import ROLE_ADMIN, ROLE_OWNER, assert_owns_resource, sync_owner_role  # noqa: E402
 from auth.router import router as auth_router  # noqa: E402
+from auth.user_router import router as user_router  # noqa: E402
+from platform_db.models import MigrationHistory  # noqa: E402
 from auth.service import (  # noqa: E402
     CSRF_COOKIE_NAME,
     SESSION_COOKIE_NAME,
@@ -152,6 +155,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(user_router)
 app.include_router(admin_router)
 app.include_router(activity_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -672,6 +676,98 @@ def _record_history_run(
     )
 
 
+def _record_platform_migration_history(
+    *,
+    owner_user_id: str | None,
+    run_id: str,
+    run_type: str,
+    effective_mode: str,
+    src_cfg: ConnectionConfig,
+    tgt_cfg: ConnectionConfig,
+    target_database_name: str | None,
+    same_server: bool,
+    status: str,
+    started_dt: datetime,
+    finished_dt: datetime,
+    duration_ms: int,
+    val_results: list[TableValidationResult],
+    rows_processed: int,
+) -> None:
+    """Persist a sanitized MigrationHistory row for authenticated PostgreSQL users (best-effort)."""
+    if not owner_user_id or effective_mode == "mode3":
+        return
+    factory = get_session_factory()
+    if factory is None:
+        return
+    try:
+        user_uuid = uuid.UUID(str(owner_user_id))
+        run_uuid = uuid.UUID(str(run_id))
+    except (ValueError, TypeError):
+        return
+
+    safe_tables = [
+        {
+            "table_name": r.table_name,
+            "status": r.status,
+            "source_rows": int(getattr(r, "source_row_count", 0) or 0),
+            "target_rows": int(getattr(r, "target_row_count", 0) or 0),
+            "schema_status": "matched" if getattr(r, "schema_match", True) else "mismatch",
+            "error_summary": sanitize_error_message(
+                getattr(r, "error_notes", "") or "",
+                src_cfg.password,
+                tgt_cfg.password,
+                src_cfg.user,
+                tgt_cfg.user,
+            )
+            or "",
+        }
+        for r in val_results
+    ]
+    total_t = len(val_results)
+    correct_t = sum(1 for r in val_results if r.status == STATUS_CORRECT)
+    partial_t = sum(1 for r in val_results if r.status == STATUS_PARTIAL)
+    failed_t = sum(1 for r in val_results if r.status == STATUS_FAILED)
+    db_mode = "MODE2" if effective_mode == "mode2" else "MODE1"
+    db_run_type = (
+        "RETRY_FAILED"
+        if run_type == "RETRY_FAILED"
+        else ("VALIDATE_ONLY" if run_type == "VALIDATE_ONLY" else "MIGRATE_AND_VALIDATE")
+    )
+
+    try:
+        with factory() as db:
+            db.add(
+                MigrationHistory(
+                    id=run_uuid,
+                    user_id=user_uuid,
+                    run_type=db_run_type,
+                    mode=db_mode,
+                    source_db_type=(src_cfg.db_type or "").lower()[:32],
+                    target_db_type=(tgt_cfg.db_type or "").lower()[:32],
+                    source_db_name=Path(src_cfg.database).name
+                    if src_cfg.db_type == "sqlite" and src_cfg.database
+                    else (src_cfg.database or "")[:128],
+                    target_db_name=Path(target_database_name or tgt_cfg.database).name
+                    if tgt_cfg.db_type == "sqlite" and (target_database_name or tgt_cfg.database)
+                    else (target_database_name or tgt_cfg.database or "")[:128],
+                    same_server=bool(same_server),
+                    status=status,
+                    total_tables=total_t,
+                    correct_tables=correct_t,
+                    partial_tables=partial_t,
+                    failed_tables=failed_t,
+                    rows_processed=int(rows_processed or 0),
+                    started_at=started_dt,
+                    finished_at=finished_dt,
+                    duration_ms=int(duration_ms),
+                    table_results=safe_tables,
+                )
+            )
+            db.commit()
+    except Exception as exc:
+        logger.warning("Failed saving platform MigrationHistory row: %s", type(exc).__name__)
+
+
 def _run_migration_job(
     job_id: str,
     source_cfg: ConnectionConfig,
@@ -881,6 +977,22 @@ def _run_migration_job(
                 ip_address=client_ip,
                 explicit_secrets=job_secrets,
             )
+            _record_platform_migration_history(
+                owner_user_id=owner_user_id,
+                run_id=job_id,
+                run_type="RETRY_FAILED" if retry_failed_only else "MIGRATE_AND_VALIDATE",
+                effective_mode=effective_mode,
+                src_cfg=source_cfg,
+                tgt_cfg=target_cfg,
+                target_database_name=history_tgt_name,
+                same_server=bool(same_server),
+                status=mig_status,
+                started_dt=run_started_dt,
+                finished_dt=completed_dt,
+                duration_ms=duration_ms,
+                val_results=merged_val,
+                rows_processed=rows_proc,
+            )
 
         if effective_mode == "mode1":
             _record_history_run(
@@ -930,6 +1042,22 @@ def _run_migration_job(
                 details={"mode": effective_mode, "retry_failed_only": bool(retry_failed_only)},
                 ip_address=client_ip,
                 explicit_secrets=job_secrets,
+            )
+            _record_platform_migration_history(
+                owner_user_id=owner_user_id,
+                run_id=job_id,
+                run_type="RETRY_FAILED" if retry_failed_only else "MIGRATE_AND_VALIDATE",
+                effective_mode=effective_mode,
+                src_cfg=source_cfg,
+                tgt_cfg=target_cfg,
+                target_database_name=locals().get("resolved_tgt_name") or target_database_name,
+                same_server=bool(same_server),
+                status="FAILED",
+                started_dt=run_started_dt,
+                finished_dt=failed_dt,
+                duration_ms=duration_ms,
+                val_results=[],
+                rows_processed=0,
             )
         _update_job(
             job_id,
@@ -1277,6 +1405,15 @@ def serve_protected_page(request: Request) -> Response:
         _, user = resolve_session_and_user(request, settings=settings, slide_expiry=False)
         if user is None:
             return RedirectResponse(url="/login", status_code=302)
+    return _serve_spa(request)
+
+
+@app.get("/dashboard")
+def serve_user_dashboard_page(request: Request) -> Response:
+    """Serve the User Dashboard, redirecting unauthenticated users to /login."""
+    _, user = resolve_session_and_user(request, slide_expiry=False)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=302)
     return _serve_spa(request)
 
 

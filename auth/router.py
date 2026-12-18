@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from auth.email_service import EmailConfigError, EmailDeliveryError
@@ -126,6 +126,8 @@ class ResetPasswordPayload(BaseModel):
 
 
 class UpdateProfilePayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     display_name: str
     role: str | None = None
     csrf_token: str | None = None
@@ -351,8 +353,18 @@ def api_update_profile(
     settings = get_settings()
     try:
         validate_csrf_for_request(request, session, settings, submitted_field_token=payload.csrf_token)
-        if payload.role is not None:
+        if payload.role is not None or (payload.model_extra and "role" in payload.model_extra):
             raise HTTPException(status_code=403, detail="Users cannot modify their own role.")
+        protected_extra = set((payload.model_extra or {}).keys()) & {
+            "id",
+            "is_active",
+            "email_verified",
+            "email_verified_at",
+            "deleted_at",
+            "password_hash",
+        }
+        if protected_extra:
+            raise HTTPException(status_code=403, detail="You cannot modify protected account fields.")
         return update_profile_display_name(
             db,
             user=user,
