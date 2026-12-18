@@ -1,0 +1,126 @@
+"""Central environment configuration for the multi-user platform."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any, Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(value: str | None) -> str | None:
+    """Normalize Render/libpq PostgreSQL URLs to SQLAlchemy's psycopg2 dialect form.
+
+    Converts ``postgres://`` and ``postgresql://`` prefixes (case-insensitively)
+    to ``postgresql+psycopg2://`` and treats blank values as ``None``.
+    """
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+
+    lowered = cleaned.lower()
+    if lowered.startswith("postgres://"):
+        return "postgresql+psycopg2://" + cleaned[len("postgres://") :]
+    if lowered.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + cleaned[len("postgresql://") :]
+    return cleaned
+
+
+class PlatformSettings(BaseSettings):
+    """Application and platform database settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    database_url: str | None = Field(default=None, validation_alias="DATABASE_URL", repr=False)
+    app_env: Literal["local", "staging", "production"] = Field(
+        default="local",
+        validation_alias="APP_ENV",
+    )
+    secret_key: str | None = Field(default=None, validation_alias="SECRET_KEY", repr=False)
+    owner_email: str | None = Field(default=None, validation_alias="OWNER_EMAIL")
+    session_lifetime_hours: int = Field(
+        default=168,
+        gt=0,
+        validation_alias="SESSION_LIFETIME_HOURS",
+    )
+
+    # Email service placeholders (configured in Phase 3)
+    email_provider: str = Field(default="", validation_alias="EMAIL_PROVIDER")
+    email_api_key: str | None = Field(default=None, validation_alias="EMAIL_API_KEY", repr=False)
+    email_from: str = Field(default="", validation_alias="EMAIL_FROM")
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_db_url(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return normalize_database_url(str(value))
+
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def _normalize_app_env(cls, value: Any) -> str:
+        if value is None or str(value).strip() == "":
+            return "local"
+        return str(value).strip().lower()
+
+    @field_validator("secret_key", "email_api_key", mode="before")
+    @classmethod
+    def _empty_secret_to_none(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator("owner_email", mode="before")
+    @classmethod
+    def _normalize_owner_email(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip().lower()
+        return cleaned or None
+
+    @field_validator("email_provider", "email_from", mode="before")
+    @classmethod
+    def _strip_string(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
+
+    @property
+    def has_platform_db(self) -> bool:
+        """Return True when a platform DATABASE_URL is configured."""
+        return bool(self.database_url)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> PlatformSettings:
+    """Return cached platform settings."""
+    return PlatformSettings()
+
+
+def reload_settings() -> PlatformSettings:
+    """Clear cached settings and reload from the current environment."""
+    get_settings.cache_clear()
+    return get_settings()
+
+
+def safe_startup_summary(settings: PlatformSettings | None = None) -> dict[str, Any]:
+    """Return non-sensitive startup metadata suitable for INFO logs (never exposes secrets)."""
+    cfg = settings or get_settings()
+    return {
+        "app_env": cfg.app_env,
+        "platform_db": "configured (masked)" if cfg.has_platform_db else "not configured",
+        "secret_key": "set (masked)" if cfg.secret_key else "not set",
+        "owner_email_configured": bool(cfg.owner_email),
+        "session_lifetime_hours": cfg.session_lifetime_hours,
+        "email_provider": cfg.email_provider or "not configured",
+        "email_api_key": "set (masked)" if cfg.email_api_key else "not set",
+    }
