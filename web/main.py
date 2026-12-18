@@ -10,14 +10,15 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -62,8 +63,21 @@ from web.sample_data import (  # noqa: E402
     resolve_target_database_plan,
     test_target_connection_optional_db,
 )
-from platform_db.config import safe_startup_summary  # noqa: E402
+from platform_db.config import (  # noqa: E402
+    get_settings,
+    safe_startup_summary,
+    validate_startup_configuration,
+)
 from platform_db.database import check_platform_db_health  # noqa: E402
+from auth.router import router as auth_router  # noqa: E402
+from auth.service import (  # noqa: E402
+    CSRF_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    AuthError,
+    ensure_csrf_token_for_request,
+    resolve_session_and_user,
+    validate_csrf_for_request,
+)
 
 load_dotenv()
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -79,13 +93,117 @@ DEFAULT_PORTS: dict[str, int] = {
     "oracle": 1521,
 }
 
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+_PROTECTED_API_EXACT = {
+    "/api/target-plan",
+    "/api/test-connection",
+    "/api/migrate",
+    "/api/validate",
+    "/api/retry-failed",
+    "/api/history",
+}
+_PROTECTED_API_PREFIXES = ("/api/history/", "/api/mode2/")
+_DEMO_OR_MODE_SHARED_READS = {
+    "/api/results",
+    "/api/manual-check",
+    "/api/verify.sql",
+    "/api/sample-data.sql",
+    "/api/report.csv",
+    "/api/report.json",
+}
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    validate_startup_configuration()
+    yield
+
+
 app = FastAPI(
     title="Database Migration Validator API",
     description="FastAPI backend for cross-dialect database migration and validation.",
     version="1.0.0",
+    lifespan=_app_lifespan,
 )
 
+app.include_router(auth_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+def _apply_security_headers(response: Response) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+    return response
+
+
+@app.middleware("http")
+async def security_auth_and_csrf_middleware(request: Request, call_next: Any) -> Response:
+    """Enforce security headers, optional AUTH_REQUIRED access rules, and CSRF protection."""
+    path = request.url.path
+    if path.startswith("/static/") or path == "/health":
+        response = await call_next(request)
+        return _apply_security_headers(response)
+
+    settings = get_settings()
+    has_session_cookie = SESSION_COOKIE_NAME in request.cookies
+    is_auth_router_path = path.startswith("/api/auth/") or path.startswith("/api/profile")
+
+    session = None
+    user = None
+    if (settings.auth_required or has_session_cookie) and not is_auth_router_path:
+        session, user = resolve_session_and_user(request, settings=settings, slide_expiry=False)
+
+    # AUTH_REQUIRED route gating (Mode 1 & Mode 2 require verified login; Demo/landing stay public)
+    if settings.auth_required and user is None and not is_auth_router_path:
+        if path in _PROTECTED_API_EXACT or path.startswith(_PROTECTED_API_PREFIXES):
+            return _apply_security_headers(
+                JSONResponse(status_code=401, content={"detail": "Authentication required."})
+            )
+        if path.startswith("/api/migrate/"):
+            job_id = path[len("/api/migrate/") :]
+            with STATE.lock:
+                job = STATE.jobs.get(job_id)
+                is_demo_job = bool(job and job.get("is_demo"))
+            if not is_demo_job:
+                return _apply_security_headers(
+                    JSONResponse(status_code=401, content={"detail": "Authentication required."})
+                )
+        if path in _DEMO_OR_MODE_SHARED_READS:
+            with STATE.lock:
+                allow_public = bool(STATE.is_demo or STATE.current_mode == "mode3")
+            if not allow_public:
+                return _apply_security_headers(
+                    JSONResponse(status_code=401, content={"detail": "Authentication required."})
+                )
+
+    # CSRF check on non-auth state-changing requests whenever an auth session cookie is present
+    if (
+        not is_auth_router_path
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and has_session_cookie
+    ):
+        try:
+            validate_csrf_for_request(request, session, settings)
+        except AuthError as exc:
+            return _apply_security_headers(
+                JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            )
+
+    response = await call_next(request)
+    return _apply_security_headers(response)
 
 
 # ---------------------------------------------------------------------------
@@ -991,13 +1109,40 @@ def _start_demo_job(
 # ---------------------------------------------------------------------------
 
 
-@app.get("/")
-def serve_index() -> FileResponse:
-    """Serve the single-page HTML dashboard."""
-    return FileResponse(
+def _serve_spa(request: Request) -> FileResponse:
+    settings = get_settings()
+    session, _ = resolve_session_and_user(request, settings=settings, slide_expiry=False)
+    resp = FileResponse(
         STATIC_DIR / "index.html",
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
+    ensure_csrf_token_for_request(request, resp, session, settings)
+    return resp
+
+
+@app.get("/")
+@app.get("/login")
+@app.get("/register")
+@app.get("/forgot-password")
+@app.get("/reset-password")
+@app.get("/verify-email")
+@app.get("/confirm-email-change")
+def serve_index(request: Request) -> FileResponse:
+    """Serve the single-page HTML dashboard for public landing and auth routes."""
+    return _serve_spa(request)
+
+
+@app.get("/mode1")
+@app.get("/mode2")
+@app.get("/profile")
+def serve_protected_page(request: Request) -> Response:
+    """Serve workspace/profile views, redirecting to /login when AUTH_REQUIRED=true and logged out."""
+    settings = get_settings()
+    if settings.auth_required:
+        _, user = resolve_session_and_user(request, settings=settings, slide_expiry=False)
+        if user is None:
+            return RedirectResponse(url="/login", status_code=302)
+    return _serve_spa(request)
 
 
 @app.get("/health")
@@ -1185,9 +1330,14 @@ def get_migration_progress(job_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/mode")
-def set_active_mode(req: ModeSwitchRequest) -> dict[str, Any]:
+def set_active_mode(req: ModeSwitchRequest, request: Request) -> dict[str, Any]:
     """Update the active UI mode so Mode 1-only features (History) can be gated."""
     normalized = _normalize_mode(req.mode)
+    settings = get_settings()
+    if settings.auth_required and normalized in {"mode1", "mode2"}:
+        _, user = resolve_session_and_user(request, settings=settings, slide_expiry=False)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
     with STATE.lock:
         STATE.current_mode = normalized
     return {"mode": normalized}
